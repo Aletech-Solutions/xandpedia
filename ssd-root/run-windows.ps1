@@ -1,5 +1,5 @@
 # XandPedia launcher for Windows (PowerShell). Uses its own location, so the SSD's drive letter does not matter.
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 $Here = $PSScriptRoot
 $Data = Join-Path $Here 'XandPedia\data'
 $Tar  = Join-Path $Here 'XandPedia\image\xandpedia-image.tar'

@@ -280,7 +280,7 @@ class Renderer:
 
     def _refs_text(self, m, depth=0):
         try:
-            t = self.refs[m.group(1)][int(m.group(2))][1]
+            t = self.resolve_tokens(self.refs[m.group(1)][int(m.group(2))][1])
         except (KeyError, IndexError):
             return ""
         return self.REFMARK_RE.sub((lambda mm: self._refs_text(mm, depth + 1)) if depth < 3 else "", t)
@@ -311,7 +311,7 @@ class Renderer:
             lis = []
             for idx in seq:
                 rid, content = self.refs[group][idx]
-                content = self.REFMARK_RE.sub(lambda m: self._refs_text(m), content)
+                content = self.REFMARK_RE.sub(lambda m: self._refs_text(m), self.resolve_tokens(content))
                 lis.append(f'<li id="cite-{rid}"><a class="back" href="#ref-{rid}">^</a> {self.inline(self.expand_templates(content))}</li>')
             style = ' style="list-style-type: lower-alpha"' if group in ("lower-alpha", "note", "nota", "notas") else ""
             return f'<ol class="refs{" notes" if group else ""}"{style}>' + "".join(lis) + "</ol>"
@@ -391,6 +391,9 @@ class Renderer:
                 flush_para()
                 close_lists()
                 i += 1
+                continue
+            if s in ("|}", "|-", "|+") or re.fullmatch(r"\|-+\s*", s):
+                i += 1  # stray table markup outside any table
                 continue
             m = BLOCK_TOKEN_RE.match(s)
             if m:

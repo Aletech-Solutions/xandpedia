@@ -1,0 +1,17 @@
+# From the drive root:   docker compose up      (then open http://localhost:8080)
+# First run on a new machine:  docker load -i XandPedia/image/xandpedia-image.tar
+# (the run-*.sh / run-windows.bat launchers do that automatically and do not need compose)
+services:
+  xandpedia:
+    image: xandpedia:latest
+    build:
+      context: ./XandPedia/app
+      dockerfile: docker/Dockerfile
+    container_name: xandpedia
+    ports:
+      - "${XP_PORT:-8080}:8080"
+    volumes:
+      - ./XandPedia/data:/data:ro
+    environment:
+      XP_CACHE_MB: "${XP_CACHE_MB:-128}"
+    restart: "no"
