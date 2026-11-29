@@ -114,6 +114,6 @@ XandPedia/
 
 ## Source / license
 
-Code: this repository (`~/projects/xandpedia`, local git, no remote). Wikipedia text:
+Code: the git repository in `XandPedia/source` on this SSD (local git, no remote). Wikipedia text:
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), from <https://dumps.wikimedia.org/>
 (`enwiki` / `ptwiki`). Authors of each article are listed in its history on wikipedia.org; every article page links there.
