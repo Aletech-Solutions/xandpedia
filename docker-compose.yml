@@ -1,0 +1,16 @@
+# Usage (from this folder):  docker compose up        (http://localhost:8080)
+# The image is built from the repo, or loaded from image/xandpedia-image.tar on the SSD (docker load).
+services:
+  xandpedia:
+    image: xandpedia:latest
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: xandpedia
+    ports:
+      - "${XP_PORT:-8080}:8080"
+    volumes:
+      - ${XP_DATA_DIR:-./data}:/data:ro
+    environment:
+      XP_CACHE_MB: "${XP_CACHE_MB:-128}"
+    restart: "no"
