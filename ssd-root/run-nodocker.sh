@@ -9,4 +9,4 @@ if [ ! -x "$VENV/bin/python" ]; then
   "$VENV/bin/pip" install -r "$HERE/XandPedia/app/requirements.txt"
 fi
 echo "XandPedia: http://localhost:$PORT   (Ctrl+C to stop)"
-cd "$HERE/XandPedia/app" && XP_DATA="$HERE/XandPedia/data" exec "$VENV/bin/python" -m uvicorn xandpedia.server:app --host 127.0.0.1 --port "$PORT" --no-access-log
+cd "$HERE/XandPedia/app/app" && XP_DATA="$HERE/XandPedia/data" exec "$VENV/bin/python" -m uvicorn xandpedia.server:app --host 127.0.0.1 --port "$PORT" --no-access-log

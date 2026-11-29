@@ -1026,3 +1026,94 @@ def _pass(r, a):
 @handler("na", "n/a", "n.d.", "nd")
 def _na(r, a):
     return "n/d" if r.lang == "pt" else "N/A"
+
+
+@handler("as of", "asof")
+def _asof(r, a):
+    y, m = a.p(1), a.p(2)
+    if a.has("lc") or a.n("lc"):
+        pre = "as of"
+    else:
+        pre = "As of"
+    if a.has("since"):
+        pre = "Since" if not a.has("lc") else "since"
+    mon = ""
+    if m.isdigit() and 1 <= int(m) <= 12:
+        mon = MONTHS["en"][int(m) - 1] + " "
+    elif m and not m.startswith("df"):
+        mon = m + " "
+    return f"{pre} {mon}{y}".strip()
+
+
+@handler("hms", "hmas", "hmcs", "hmnzs", "uss", "ss", "rms", "hmt", "hmhs", "mv", "sms", "ijn",
+         "ship", "hmsub", "hnlms", "hdms", "rfa", "usns", "uscgc")
+def _ship(r, a):
+    if a.name == "ship":  # {{ship|HMS|Victory}}
+        pre, nm = a.p(1), a.p(2)
+        return f"{pre} ''{nm}''" if nm else pre
+    nm = a.p(1)
+    return f"{a.name.upper()} ''{nm}''" if nm else ""
+
+
+@handler("yes", "yes2", "ya", "tick", "check mark")
+def _yes(r, a):
+    return a.p(1) or "Yes"
+
+
+@handler("no", "no2", "nay", "cross")
+def _no(r, a):
+    return a.p(1) or "No"
+
+
+@handler("won", "win")
+def _won(r, a):
+    return a.p(1) or "Won"
+
+
+@handler("nom", "nominated")
+def _nom(r, a):
+    return a.p(1) or "Nominated"
+
+
+@handler("nobold", "nowrap2", "nosplit", "nowraplinks2", "keepwithnext")
+def _nobold(r, a):
+    return a.p(1)
+
+
+@handler("in lang", "in language", "inlang", "en idioma")
+def _inlang(r, a):
+    return f"(in {a.p(1)})" if a.p(1) else ""
+
+
+@handler("'", "apos", "pre")
+def _apos(r, a):
+    return "'"
+
+
+@handler("marriage", "married", "casamento", "m.")
+def _marriage(r, a):
+    who, start, end = a.p(1), a.p(2), a.p(3)
+    s = f"{who} " if who else ""
+    s += f"(m. {start}" + (f"–{end}" if end else "") + ")" if start else ""
+    return s.strip()
+
+
+@handler("london gazette", "edinburgh gazette", "belfast gazette")
+def _gazette(r, a):
+    t = a.n("issue", "title") or ""
+    return f"''{a.name.title()}'' issue {t}".strip() + "."
+
+
+@handler("bibleverse", "bible verse", "bibleref2", "bibleref", "versículo")
+def _bible(r, a):
+    return " ".join(x for x in (a.p(1), a.p(2)) if x)
+
+
+@handler("sclass", "sclass-", "sclass2")
+def _sclass(r, a):
+    return f"{a.p(1)}-class" if a.p(1) else ""
+
+
+@handler("nts", "dts2")
+def _nts2(r, a):
+    return a.p(1)
