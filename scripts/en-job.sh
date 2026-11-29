@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Resumable background job: keep indexing the finished part of the enwiki dump while it downloads, then do the
 # final build (redirects, ranking, FTS) once the download is sha1-verified. Safe to re-run at any time.
-#   nohup scripts/en-job.sh >> /media/oem/SSD/XandPedia/logs/en-job.log 2>&1 &
+#   nohup bash /media/oem/SSD/XandPedia/source/scripts/en-job.sh >> /media/oem/SSD/XandPedia/logs/en-job.log 2>&1 &
 # Status:  tail /media/oem/SSD/XandPedia/logs/en-job.log     (and logs/download.log, logs/build-en.log)
 set -u
 SSD="${XP_SSD:-/media/oem/SSD/XandPedia}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PY="${XP_PY:-$HERE/.venv/bin/python}"
-TMP="${XP_BUILD_TMP:-$HOME/xp-build/en}"
+PY="${XP_PY:-python3}"   # build is stdlib-only
+TMP="${XP_BUILD_TMP:-$SSD/build/en}"
 WORKERS="${XP_WORKERS:-8}"
 mkdir -p "$TMP"
 log(){ echo "$(date -Is) $*"; }
@@ -15,7 +15,7 @@ verified(){ ls "$SSD"/data/en/enwiki-*-pages-articles-multistream.xml.bz2.verifi
 # make sure the download job is alive (it resumes where it stopped)
 if ! pgrep -f "[d]ownload.sh $SSD/data pt en" >/dev/null && ! verified; then
   log "download job not running: restarting it"
-  nohup "$HERE/scripts/download.sh" "$SSD/data" pt en >> "$SSD/logs/download.log" 2>&1 &
+  nohup bash "$HERE/scripts/download.sh" "$SSD/data" pt en >> "$SSD/logs/download.log" 2>&1 &
 fi
 while true; do
   log "indexing available part (verified=$(verified && echo yes || echo no))"
