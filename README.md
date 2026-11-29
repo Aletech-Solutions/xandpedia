@@ -70,6 +70,17 @@ file line by line, decompresses the dump stream by stream with all CPU cores (pe
 about 10 minutes on a 16-core machine. The build is resumable: re-run the same command if it was interrupted.
 Stop the reader container first (the update script does that).
 
+## Sizes (YYYYMMDD = dump date)
+
+| Item | Portuguese | English |
+|------|-----------|---------|
+| dump `*-pages-articles-multistream.xml.bz2` (kept compressed) | 2.9 GB | about 27 GB |
+| `*-index.txt.bz2` (Wikimedia's stream index) | 29 MB | 286 MB |
+| `index.sqlite` (titles + redirects + ranking + autocomplete) | 207 MB (1.19 M articles, 0.83 M redirects) | about 2 GB (about 7 M articles, 11 M redirects) |
+| `search.sqlite` (FTS5 title + lead paragraph) | 519 MB | about 3.5 GB |
+
+Plus a 49 MB Docker image tar. Everything fits in about 40 GB, leaving the rest of a 112 GB drive free.
+
 ## Layout of the drive
 
 ```
