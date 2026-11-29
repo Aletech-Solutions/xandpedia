@@ -204,7 +204,7 @@ class Renderer:
         return self.expand_templates(text)
 
     def _poem(self, m):
-        lines = [self.inline(self.expand_templates(l)) for l in m.group(1).strip("\n").split("\n")]
+        lines = [self.inline(l) for l in self.expand_templates(m.group(1)).strip("\n").split("\n")]
         return "\n" + self.token('<div class="poem">' + "<br>".join(lines) + "</div>") + "\n"
 
     def _attrs(self, s):
@@ -278,11 +278,12 @@ class Renderer:
 
     REFMARK_RE = re.compile("\ue0f1([^\x1f\ue0f2]*)\x1f(\\d+)\ue0f2")
 
-    def _refs_text(self, m):
+    def _refs_text(self, m, depth=0):
         try:
-            return self.refs[m.group(1)][int(m.group(2))][1]
+            t = self.refs[m.group(1)][int(m.group(2))][1]
         except (KeyError, IndexError):
             return ""
+        return self.REFMARK_RE.sub((lambda mm: self._refs_text(mm, depth + 1)) if depth < 3 else "", t)
 
     def finish_refs(self, body: str) -> str:
         order = {}  # group -> list of idx in display order
@@ -404,7 +405,9 @@ class Renderer:
                 out.append(s)
                 i += 1
                 continue
-            if s.startswith("{|"):
+            if s.startswith("{|") or re.match(r"^:+\s*\{\|", s):
+                s = s.lstrip(":").lstrip()
+                lines[i] = s
                 flush_para()
                 close_lists()
                 depth = 0
@@ -447,7 +450,7 @@ class Renderer:
             # file link on its own line -> caption block (join continuation lines of a broken multi-line link)
             if s.startswith("[[") and re.match(r"^\[\[\s*(?:%s)\s*:" % "|".join(FILE_NS), s, re.I):
                 k = 0
-                while self.find_link_end(s, 0) is None and k < 12 and i + 1 < n:
+                while self.find_link_end(s, 0) is None and k < 80 and i + 1 < n:
                     i += 1
                     k += 1
                     s += " " + lines[i].strip()
@@ -629,6 +632,7 @@ class Renderer:
         return self.file_caption_from_inner(inner)
 
     def file_caption_from_inner(self, inner):
+        inner = re.sub(r"\s*\n[*#]+\s*", "; ", inner)
         parts = self.split_pipes(inner)[1:]
         opts_thumb = any(p.strip().lower() in ("thumb", "thumbnail", "frame", "framed", "miniaturadaimagem", "miniatura") or p.strip().lower().startswith("thumb=") for p in parts)
         caps = [p for p in parts if not OPTION_RE.match(p.strip())]

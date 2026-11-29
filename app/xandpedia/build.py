@@ -171,14 +171,19 @@ def main():
 
     print(f"[{a.lang}] reading offsets from {os.path.basename(idx)}", flush=True)
     offs, nlines = read_offsets(idx)
-    offs = [o for o in offs if o < dump_size]
-    if a.limit_streams:
-        offs = offs[: a.limit_streams]
-    print(f"[{a.lang}] {nlines:,} index lines, {len(offs):,} streams ({time.time()-t0:.0f}s)", flush=True)
-    ends = offs[1:] + [dump_size]
-    # the final stream (siteinfo-less tail) is open-ended; the last range ends at EOF
+    verified = os.path.exists(dump + ".verified")
+    # stream i spans [offs[i], offs[i+1]); the last stream ends at EOF, which is only known once the download is complete
+    ends = offs[1:] + [dump_size if verified else None]
     ranges = list(zip(offs, ends))
+    if a.limit_streams:
+        ranges = ranges[: a.limit_streams]
+        if ranges[-1][1] is None:
+            ranges[-1] = (ranges[-1][0], dump_size)
+    print(f"[{a.lang}] {nlines:,} index lines, {len(ranges):,} streams ({time.time()-t0:.0f}s)"
+          + ("" if verified or a.limit_streams else "  [dump still downloading: processing the complete part only]"), flush=True)
     chunks = [ranges[i : i + CHUNK_STREAMS] for i in range(0, len(ranges), CHUNK_STREAMS)]
+    # a chunk can be processed only if the dump file already contains its last stream completely
+    avail = [i for i, c in enumerate(chunks) if c[-1][1] is not None and c[-1][1] <= dump_size]
 
     db = sqlite3.connect(dbp)
     db.executescript(
@@ -194,8 +199,8 @@ def main():
             CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(title, lead, tokenize='unicode61 remove_diacritics 2');"""
         )
     done = {r[0] for r in db.execute("SELECT cid FROM progress")}
-    todo = [i for i in range(len(chunks)) if i not in done]
-    print(f"[{a.lang}] {len(chunks)} chunks, {len(done)} already done", flush=True)
+    todo = [i for i in avail if i not in done]
+    print(f"[{a.lang}] {len(chunks)} chunks ({len(avail)} available), {len(done)} already done, {len(todo)} to do", flush=True)
 
     sem = threading.BoundedSemaphore(a.workers * 3)
     results = []
@@ -257,7 +262,11 @@ def main():
             print(f"[{a.lang}] {pct:5.1f}%  {npages:,} rows this run  {time.time()-t0:.0f}s", flush=True)
     pool.close()
     pool.join()
-    if len([1 for _ in db.execute("SELECT cid FROM progress")]) < len(chunks):
+    ndone = db.execute("SELECT count(*) FROM progress").fetchone()[0]
+    if ndone < len(chunks):
+        if len(avail) < len(chunks):
+            print(f"[{a.lang}] PARTIAL: {ndone}/{len(chunks)} chunks processed; rerun when the download has finished", flush=True)
+            sys.exit(3)
         sys.exit("some chunks failed; rerun to resume")
 
     print(f"[{a.lang}] pass done, finalizing indexes", flush=True)
@@ -308,6 +317,9 @@ def finalize(db, tmp, dump_date, lang, nlines):
     db.execute("DELETE FROM pages WHERE rkey IS NOT NULL AND (target IS NULL OR target=id)")
     db.commit()
     step("redirects resolved")
+    db.execute("CREATE INDEX idx_id ON pages(id)")
+    db.commit()
+    step("id index")
     # redirects inherit (half of) the score of their target so they rank sensibly in autocomplete
     db.execute(
         "UPDATE pages SET score = COALESCE((SELECT a.score FROM pages a WHERE a.id=pages.target),0)/2 WHERE rkey IS NOT NULL"
@@ -321,12 +333,17 @@ def finalize(db, tmp, dump_date, lang, nlines):
     )
     db.commit()
     step("list-page demotion")
+    # autocomplete rank: article size, but short titles beat long ones ("Brazil" before "Brazil at the 2016 Olympics")
+    db.execute("ALTER TABLE pages ADD COLUMN rk INTEGER")
+    db.execute("UPDATE pages SET rk = score*1000/(length(key)+3)")
+    db.commit()
+    step("rank column")
     db.execute("DROP TABLE IF EXISTS pfx")
     db.execute("CREATE TABLE pfx(p TEXT, id INTEGER, rank INTEGER)")
     for n in (1, 2, 3):
         db.execute(
             f"INSERT INTO pfx SELECT p, id, rn FROM (SELECT substr(key,1,{n}) AS p, id, "
-            f"row_number() OVER (PARTITION BY substr(key,1,{n}) ORDER BY score DESC) AS rn FROM pages WHERE length(key)>={n}) WHERE rn<=12"
+            f"row_number() OVER (PARTITION BY substr(key,1,{n}) ORDER BY rk DESC) AS rn FROM pages WHERE length(key)>={n}) WHERE rn<=12"
         )
     db.execute("CREATE INDEX idx_pfx ON pfx(p, rank)")
     db.commit()
@@ -337,8 +354,8 @@ def finalize(db, tmp, dump_date, lang, nlines):
     scores = [r[0] for r in db.execute("SELECT score FROM pages WHERE rkey IS NULL ORDER BY score LIMIT 1 OFFSET ?", (int(n_art * 0.4),))]
     # final slim table without the build-only column
     db.execute("DROP TABLE IF EXISTS pages2")
-    db.execute("CREATE TABLE pages2(id INTEGER PRIMARY KEY, title TEXT, key TEXT, off INTEGER, target INTEGER, score INTEGER)")
-    db.execute("INSERT INTO pages2 SELECT id, title, key, off, target, score FROM pages ORDER BY id")
+    db.execute("CREATE TABLE pages2(id INTEGER PRIMARY KEY, title TEXT, key TEXT, off INTEGER, target INTEGER, score INTEGER, rk INTEGER)")
+    db.execute("INSERT INTO pages2 SELECT id, title, key, off, target, score, rk FROM pages ORDER BY id")
     db.execute("DROP TABLE pages")
     db.execute("DROP TABLE raw")
     db.execute("ALTER TABLE pages2 RENAME TO pages")

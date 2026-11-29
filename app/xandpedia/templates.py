@@ -221,6 +221,7 @@ SKIP_KEY2 = re.compile(r".*(?:style|[ _]lang|[ _]size|[ _]width|[ _]alt|[ _]capt
 NAME_KEYS = ("name", "nome", "title", "nome completo", "nome oficial", "official name", "conventional long name",
              "common name", "native name", "nome_completo", "nome_oficial", "nome comum", "nome popular", "nome cientifico",
              "name", "título", "titulo")
+NOISE_KEY = re.compile(r"^(?:symbol type|other symbol type|languages\d* type|.* ref|.* footnotes?|.* note|.* notes|.* year|.* source|.* link|.* url|.* date format|nrhp.*|.* caption)$|^.*(?:ethnic groups|religion|population|area|gdp|hdi)\s*(?:year|ref|source)$", re.I)
 IMGVAL = re.compile(r"^[^\s\[\]|]+\.(?:jpe?g|png|svg|gif|webp|tiff?|ogg|oga|ogv|webm|mp3|wav|pdf)\s*$", re.I)
 
 
@@ -236,9 +237,23 @@ def infobox(r, name, a):
     if not title:
         title = r.title
     rows = []
+    # paired rows: "leader title1"/"leader name1", "established event1"/"established date1"
+    paired = set()
+    for key, code in a.items():
+        mm = re.fullmatch(r"(leader title|established event|sovereignty note|deputy title|footnote title)\s*(\d*)", key.strip())
+        if mm:
+            other = {"leader title": "leader name", "established event": "established date"}.get(mm.group(1))
+            if other:
+                lab, val = a._x(code), a.n(other + mm.group(2))
+                paired.add(key.strip())
+                paired.add(other + mm.group(2))
+                if lab and val:
+                    rows.append((lab, val))
     for key, code in a.items():
         k = key.strip()
-        if not k or len(k) > 70 or SKIP_KEY.match(k) or SKIP_KEY2.match(k):
+        if k in paired:
+            continue
+        if not k or len(k) > 70 or SKIP_KEY.match(k) or SKIP_KEY2.match(k) or NOISE_KEY.match(k):
             continue
         if re.fullmatch(r"(label|data|rótulo|rotulo|dados|header|cabeçalho|cabecalho|rowclass|class)\s*\d*", k):
             continue
@@ -646,7 +661,7 @@ def _quote(r, a):
 
 @handler("plainlist", "unbulleted list", "ubl", "unbulleted", "bulleted list", "bul", "plain list", "ulist",
          "lista", "lista plana", "olist", "ordered list", "nowraplist", "bulleted", "ublist", "ulist2", "list",
-         "unbulleted_list", "pagelist", "tlist", "flatlist", "hlist", "hlist-comma", "collapsible list", "lista horizontal",
+         "unbulleted_list", "pagelist", "tlist", "indented plainlist", "plainlist/indented", "collapsible list", "flatlist", "hlist", "hlist-comma", "lista horizontal",
          "flat list", "hlist-nowrap", "hlist2", "csv", "comma separated entries", "listaflat")
 def _list(r, a):
     raw = a.all_pos()
@@ -656,7 +671,7 @@ def _list(r, a):
         items = [x for x in raw if x]
     if not items:
         return ""
-    horizontal = a.name in ("flatlist", "hlist", "hlist-comma", "collapsible list", "lista horizontal", "flat list",
+    horizontal = a.name in ("flatlist", "hlist", "hlist-comma", "lista horizontal", "flat list",
                             "hlist-nowrap", "hlist2", "csv", "comma separated entries", "listaflat")
     if horizontal or len(items) == 1:
         return ", ".join(items) if a.name != "hlist-nowrap" else " · ".join(items)
@@ -690,6 +705,8 @@ def _flagicon(r, a):
          "location", "gps", "coord/display/inline,title", "coor", "coor title d", "coor at dm", "coor at dms")
 def _coord(r, a):
     pos = [x for x in a.all_pos() if x]
+    if any(p.startswith("display=") and "title" in p for p in pos) or "title" in a.n("display"):
+        return ""  # shown in the page header on wikipedia.org; not useful inline
     nums = []
     dirs = []
     for x in pos:

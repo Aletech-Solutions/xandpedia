@@ -164,7 +164,7 @@ class Wiki:
             hi = key[:-1] + chr(ord(key[-1]) + 1)
             rows = c.execute(
                 "SELECT p.title, p.target, a.title FROM pages p LEFT JOIN pages a ON a.id=p.target "
-                "WHERE p.key>=? AND p.key<? ORDER BY p.score DESC LIMIT ?",
+                "WHERE p.key>=? AND p.key<? ORDER BY p.rk DESC LIMIT ?",
                 (key, hi, limit * 3),
             ).fetchall()
         out, seen = [], set()

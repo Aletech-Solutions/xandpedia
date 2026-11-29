@@ -1,0 +1,108 @@
+# XandPedia
+
+A fully **offline Wikipedia** that runs from an external drive. English and Portuguese Wikipedia are served by a small
+web app (Python / FastAPI) inside a Docker container that works the same on Windows and Linux. It is our own reader:
+no Kiwix, no ZIM files, no prebuilt offline-Wikipedia product.
+
+How it works: the official `pages-articles-multistream` dumps stay **compressed** on the drive. A SQLite title index maps
+a title to the byte offset of the ~100-page bz2 stream that holds it; the app seeks to that offset, decompresses just that
+block, and converts the wikitext to clean HTML (infoboxes as key/value tables, citations as footnotes, tables, lists,
+internal links to local routes, and so on). A second SQLite database (FTS5) powers full-text search over each article's
+title and lead paragraph.
+
+* Languages: English (`en`) and Portuguese (`pt`), switch in the header. Both share one server.
+* Search: instant prefix autocomplete over all titles (ranked by article size, redirects included), case/accent
+  insensitive title lookup with redirects resolved, and full-text search over title + lead paragraph (FTS5, bm25 with
+  a title boost and a size prior). Article *bodies* are not full-text indexed (see Limitations).
+* Dark mode (follows the system, toggle in the header), works on phones, random article, LRU cache of rendered pages.
+* Dump date, CC BY-SA 4.0 notice and a link back to the original article are on every page and on `/about`.
+
+## Requirements
+
+| OS | What you need |
+|----|---------------|
+| Windows 10/11 | **Docker Desktop** (WSL 2 backend), running. Nothing else. |
+| Linux | **Docker Engine** (and permission to use it: `sudo usermod -aG docker $USER`, or run with `sudo`). |
+
+The image is `linux/amd64`. About 1 GB of RAM is plenty; the dumps are never loaded into memory.
+
+## Run it
+
+### Windows
+1. Plug in the drive and start Docker Desktop (wait until it says it is running).
+2. Open the drive in Explorer and double-click **`run-windows.bat`**.
+3. First run only: it loads the app image from `XandPedia\image\xandpedia-image.tar` (offline, a few seconds).
+4. Your browser opens at <http://localhost:8080>. To stop: double-click **`stop-windows.bat`**.
+
+If Docker asks for permission to share the drive, allow it. The drive letter does not matter, the script uses its own location.
+
+### Linux
+```bash
+bash /path/to/drive/run-linux.sh        # loads the image on first run, starts the container, opens the browser
+bash /path/to/drive/stop-linux.sh       # stop
+```
+(`bash` is used because exFAT drives cannot carry the executable bit.) If port 8080 is busy the next free port is used
+and printed. Set `XP_PORT=9000` to choose one.
+
+### Docker Compose alternative
+`docker load -i XandPedia/image/xandpedia-image.tar` once, then from the drive root: `docker compose up`
+(`XP_DATA_DIR`, `XP_PORT`, `XP_CACHE_MB` are optional environment variables).
+
+### Without Docker (optional)
+`bash run-nodocker.sh` uses your own Python 3.10+ and does `pip install fastapi uvicorn` once (needs internet the first time).
+
+## Updating the dumps / rebuilding the indexes
+
+Everything runs in the container, so it is the same on every OS (internet needed, dumps are resumable and sha1-verified):
+
+```bash
+bash update-linux.sh                 # latest complete en + pt dumps, then rebuilds both indexes
+bash update-linux.sh pt              # only Portuguese
+bash update-linux.sh en --date 20261101 --no-fts
+XP_TMP=/fast/disk bash update-linux.sh   # put the index scratch files on a faster disk
+```
+Windows: `update-windows.bat` (optional arguments: `--langs pt`, `--date 20261101`).
+
+What it does: downloads the new `*-pages-articles-multistream.xml.bz2` and `*-index.txt.bz2` with resume, verifies the sha1
+from Wikimedia's `sha1sums.txt`, deletes the older dump files, then runs `python -m xandpedia.build`, which reads the index
+file line by line, decompresses the dump stream by stream with all CPU cores (peak RAM well under 2 GB), and writes
+`index.sqlite` (titles, redirects, ranking) and `search.sqlite` (FTS5). English takes roughly 1 to 2 hours, Portuguese
+about 10 minutes on a 16-core machine. The build is resumable: re-run the same command if it was interrupted.
+Stop the reader container first (the update script does that).
+
+## Layout of the drive
+
+```
+README.md                  this file
+run-linux.sh  stop-linux.sh  run-windows.bat  run-windows.ps1  stop-windows.bat
+update-linux.sh  update-windows.bat  run-nodocker.sh  docker-compose.yml
+XandPedia/
+  image/xandpedia-image.tar     the app image (docker load), plus .sha256
+  data/en/  enwiki-<date>-pages-articles-multistream.xml.bz2   (+ -index.txt.bz2, sha1sums, .verified markers)
+            index.sqlite   title index + redirects + ranking + autocomplete prefixes
+            search.sqlite  FTS5 over title + lead paragraph
+  data/pt/  same for ptwiki
+  app/      source code (also the Docker build context: docker/Dockerfile, requirements.txt)
+  logs/     download / build logs
+```
+`data/` is mounted read-only into the container; the image contains only the app.
+
+## Limitations
+
+* **No images or media.** Images are terabytes; image/file links are rendered as captions or omitted. Math is shown as TeX source.
+* **Snapshot.** The text is as of the dump date (shown in the footer and on `/about`).
+* Only main-namespace articles are indexed (no Talk/User/Wikipedia:/Template:/Category pages). Category names are listed
+  as plain text at the bottom of an article. Links to non-article pages are shown as plain text.
+* Templates are rendered by our own simplified engine: infoboxes, citations (`cite web`, `sfn`, ...), `convert`, dates,
+  quotes, hatnotes, lists, `lang`, etc. are handled; navboxes, maintenance banners, sister-project boxes, stubs and
+  anything unknown are dropped cleanly. Lua modules (`#invoke`) and most parser functions are not evaluated, so some
+  data-driven boxes (e.g. population charts) are missing or partial. Very malformed wikitext can render imperfectly.
+* Full-text search covers titles and lead paragraphs, not whole article bodies (the bodies would need hundreds of GB of
+  index or a decompression pass per query).
+* Windows Docker Desktop needs the drive to be shareable; an exFAT drive works.
+
+## Source / license
+
+Code: this repository (`~/projects/xandpedia`, local git, no remote). Wikipedia text:
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), from <https://dumps.wikimedia.org/>
+(`enwiki` / `ptwiki`). Authors of each article are listed in its history on wikipedia.org; every article page links there.
