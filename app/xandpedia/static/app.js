@@ -1,5 +1,5 @@
 (function(){
-var lang=document.body.dataset.lang||'en';
+var lang=document.body.dataset.lang||'en';var isqa=lang==='qa';
 var q=document.getElementById('q'),sug=document.getElementById('sug'),timer=null,sel=-1,items=[],seq=0;
 function hide(){sug.hidden=true;sel=-1}
 function show(list){items=list;sug.innerHTML='';if(!list.length){hide();return}
@@ -8,7 +8,7 @@ function show(list){items=list;sug.innerHTML='';if(!list.length){hide();return}
   li.onmousedown=function(e){e.preventDefault();go(s)};sug.appendChild(li)});
  sug.hidden=false;sel=-1}
 function go(s){location.href='/'+lang+'/wiki/'+encodeURIComponent((s.to||s.title).replace(/ /g,'_')).replace(/%2F/g,'/').replace(/%3A/g,':')}
-if(q){
+if(q&&!isqa){
  q.addEventListener('input',function(){clearTimeout(timer);var v=q.value.trim();if(!v){hide();return}
   timer=setTimeout(function(){var my=++seq;fetch('/api/suggest?lang='+lang+'&q='+encodeURIComponent(v)).then(function(r){return r.json()}).then(function(l){if(my===seq)show(l)}).catch(hide)},60)});
  q.addEventListener('keydown',function(e){var lis=sug.children;

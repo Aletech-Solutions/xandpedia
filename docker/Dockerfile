@@ -2,6 +2,8 @@
 FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 XP_DATA=/data XP_CACHE_MB=128
 WORKDIR /srv
+# 7-Zip: the Stack Exchange data dumps are .7z (only used by the updater, not by the reader)
+RUN apt-get update && apt-get install -y --no-install-recommends p7zip-full && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app/xandpedia /srv/xandpedia

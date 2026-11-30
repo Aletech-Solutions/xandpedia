@@ -14,6 +14,10 @@ title and lead paragraph.
 * Search: instant prefix autocomplete over all titles (ranked by article size, redirects included), case/accent
   insensitive title lookup with redirects resolved, and full-text search over title + lead paragraph (FTS5, bm25 with
   a title boost and a size prior). Article *bodies* are not full-text indexed (see Limitations).
+* **Q&A (Stack Exchange)**: Ask Ubuntu, Super User, Unix & Linux and Server Fault (no Stack Overflow), under `/qa/`
+  (header link "Q&A" next to the language switch). Question pages show the question, answers (accepted first, then by
+  score), votes, tags, authors, dates and a link to the original. Search per site and across all sites; the English
+  Wikipedia results page shows an "Also in Q&A" box. See the Q&A section below.
 * Dark mode (follows the system, toggle in the header), works on phones, random article, LRU cache of rendered pages.
 * Dump date, CC BY-SA 4.0 notice and a link back to the original article are on every page and on `/about`.
 
@@ -70,6 +74,44 @@ file line by line, decompresses the dump stream by stream with all CPU cores (pe
 about 10 minutes on a 16-core machine. The build is resumable: re-run the same command if it was interrupted.
 Stop the reader container first (the update script does that).
 
+## Q&A (Stack Exchange)
+
+Source: the official Stack Exchange data dumps (CC BY-SA) as mirrored on archive.org, item `stackexchange_20260630`
+(dump of 2026-06-30; Stack Exchange's own dump page needs a login, archive.org does not). Only `Posts.xml` and
+`Users.xml` (display names) are used, streamed straight out of the `.7z` with 7-Zip, so nothing big is extracted to disk.
+
+Per site there is one SQLite file `data/se/<site>/qa.sqlite` (`askubuntu`, `superuser`, `unix`, `serverfault`):
+`q` (question: title, tags, score, accepted answer id, answer count, views, date, author, zlib-compressed HTML body),
+`a` (answers, same) and a contentless FTS5 table over title + tags + question text (first 4000 chars) + best answer text
+(first 2000 chars), porter stemming, bm25 with weights title 10 / tags 4 / text 1, plus a mild prior for votes, answer
+count and an accepted answer. Multi-word queries are AND first, relaxed to OR over the rarer words when too few match.
+Kept: every question with at least one answer, plus open unanswered questions with score > 0. Dropped: unanswered
+questions that are closed or have score <= 0, and answers with a negative score (unless accepted). Comments, images, votes
+and history are not included. Bodies are sanitized when a page is rendered (no scripts, styles or event handlers; code,
+pre, lists, tables and links kept; links to questions/answers/tags of the same site become local routes; images become a
+`[image: alt]` link to the original, never loaded).
+
+Routes: `/qa/` (pick a site, search all), `/qa/search?q=` (all sites), `/qa/<site>/` , `/qa/<site>/search?q=`,
+`/qa/<site>/q/<id>[/<slug>]`, `/qa/<site>/a/<answer id>` (redirects to the question), `/qa/<site>/tag/<tag>`,
+`/qa/<site>/random`.
+
+Refresh: `bash update-linux.sh se [askubuntu superuser unix serverfault]` (or `update-windows.bat --se ...`; plain
+`update-linux.sh` refreshes Wikipedia and Q&A). It finds the newest `stackexchange_YYYYMMDD` item on archive.org, downloads
+each `.7z` with 8 parallel resumable connections (archive.org is slow per connection), verifies sha1, builds `qa.sqlite`
+(about 4 to 10 minutes per site) and deletes the `.7z` (`--keep-archive` to keep it). A site already at that dump date is
+skipped (`--force` rebuilds). Needs about 1.5 GB free for the biggest `.7z` plus the output.
+
+Q&A sizes (dump 2026-06-30; archive.org `.7z` download size, resulting `qa.sqlite`, questions / answers kept of those in the dump):
+
+| Site | `.7z` | `qa.sqlite` | Questions | Answers |
+|------|------|-------------|-----------|---------|
+| Ask Ubuntu (`askubuntu`) | 1.15 GB | 873 MB | 374,414 of 425,387 | 528,034 of 539,927 |
+| Super User (`superuser`) | 1.40 GB | 1,079 MB | 465,080 of 516,481 | 730,080 of 752,866 |
+| Unix & Linux (`unix`) | 0.76 GB | 615 MB | 230,034 of 245,955 | 357,551 of 366,004 |
+| Server Fault (`serverfault`) | 0.91 GB | 808 MB | 310,542 of 329,170 | 512,767 of 522,493 |
+
+Total about 3.4 GB on the drive (the `.7z` files are deleted after the build). English index files are 2.0 GB + 3.2 GB.
+
 ## Sizes (YYYYMMDD = dump date)
 
 | Item | Portuguese | English |
@@ -93,6 +135,7 @@ XandPedia/
             index.sqlite   title index + redirects + ranking + autocomplete prefixes
             search.sqlite  FTS5 over title + lead paragraph
   data/pt/  same for ptwiki
+  data/se/<site>/qa.sqlite   Stack Exchange Q&A (askubuntu, superuser, unix, serverfault)
   app/      source code (also the Docker build context: docker/Dockerfile, requirements.txt)
   logs/     download / build logs
 ```
@@ -117,3 +160,6 @@ XandPedia/
 Code: the git repository in `XandPedia/source` on this SSD (local git, no remote). Wikipedia text:
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), from <https://dumps.wikimedia.org/>
 (`enwiki` / `ptwiki`). Authors of each article are listed in its history on wikipedia.org; every article page links there.
+
+Stack Exchange posts: CC BY-SA 2.5, 3.0 or 4.0 depending on the date of each post (shown on every post), from the official
+data dump on <https://archive.org/details/stackexchange_20260630>; authors are named on each post and the page links to the original.
