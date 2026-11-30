@@ -6,6 +6,7 @@
 Runs the same inside the container (the update-*.sh/.bat scripts do that) so it works on any OS.
 """
 import argparse
+import shutil
 import hashlib
 import json
 import os
@@ -204,8 +205,34 @@ def update_se(a):
             print(f"[se:{site}] removed the downloaded .7z (use --keep-archive to keep it)", flush=True)
 
 
+HOWTO_URL = "https://huggingface.co/datasets/Lajvi/wikihowAll/resolve/main/wikihowAll.csv"
+
+
+def update_howto(a):
+    """The dataset is static (2018): rebuild howto.sqlite from the kept CSV, downloading it first if missing (or with --force)."""
+    import hashlib
+
+    from . import howtobuild
+
+    d = os.path.join(a.data, "howto", "src")
+    os.makedirs(d, exist_ok=True)
+    csv_p = os.path.join(d, "wikihowAll.csv")
+    if a.force or not os.path.exists(csv_p):
+        print(f"[howto] downloading {HOWTO_URL}", flush=True)
+        with get(HOWTO_URL) as r, open(csv_p + ".part", "wb") as f:
+            shutil.copyfileobj(r, f, 1 << 20)
+        os.replace(csv_p + ".part", csv_p)
+    h = hashlib.sha256()
+    with open(csv_p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 22), b""):
+            h.update(b)
+    print(f"[howto] sha256 {h.hexdigest()}", flush=True)
+    howtobuild.build(csv_p, a.data, a.tmp and os.path.join(a.tmp, "howto") or os.path.join(a.data, "howto", ".build"), HOWTO_URL, h.hexdigest())
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--howto", action="store_true", help="rebuild the How-to store from the wikiHow dataset CSV (download if missing; --force re-downloads)")
     ap.add_argument("--data", required=True)
     ap.add_argument("--langs", nargs="*", default=None, help="Wikipedia languages (default en pt unless only --se is given)")
     ap.add_argument("--se", nargs="*", default=None, help="Stack Exchange sites (askubuntu superuser unix serverfault; none listed = all)")
@@ -220,7 +247,7 @@ def main():
     ap.add_argument("--workers", type=int, default=0)
     a = ap.parse_args()
     if a.langs is None:
-        a.langs = [] if a.se is not None else ["en", "pt"]
+        a.langs = [] if (a.se is not None or a.howto) else ["en", "pt"]
     for lang in a.langs:
         wiki = f"{lang}wiki"
         date = a.date or latest_complete(wiki)
@@ -251,6 +278,8 @@ def main():
             build.main()
     if a.se is not None:
         update_se(a)
+    if a.howto:
+        update_howto(a)
     print("update finished", flush=True)
 
 

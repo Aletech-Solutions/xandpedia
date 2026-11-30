@@ -417,7 +417,8 @@ def qa_search_all(q: str = ""):
         blocks.append(f'<h2 class="sitehd"><a href="/qa/{s.key}/search?q={urllib.parse.quote(q)}">{H.escape(s.name)}</a></h2>'
                       f'<ul class="results qres">{"".join(result_li(s, r) for r in rs)}</ul>'
                       f'<p class="more"><a href="/qa/{s.key}/search?q={urllib.parse.quote(q)}">More from {H.escape(s.name)} →</a></p>')
-    body = (f'<article class="prose"><h1>Q&amp;A results for “{H.escape(q)}”</h1>' + ("".join(blocks) or "<p>No results.</p>") + "</article>")
+    from .howto import box_html, howto_hits
+    body = (f'<article class="prose"><h1>Q&amp;A results for “{H.escape(q)}”</h1>' + box_html(q, howto_hits(q, 4), "qabox hwbox") + ("".join(blocks) or "<p>No results.</p>") + "</article>")
     return qpage(q, body, q=q)
 
 

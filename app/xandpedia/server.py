@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from .render import Renderer, plain
 from .store import Wiki
 from . import qa as QA
+from . import howto as HOWTO
 
 DATA = os.environ.get("XP_DATA", "/data")
 CACHE_MB = int(os.environ.get("XP_CACHE_MB", "128"))
@@ -45,7 +46,7 @@ def load_wikis():
         return
     for lang in sorted(os.listdir(DATA)):
         p = os.path.join(DATA, lang)
-        if os.path.isdir(p) and re.fullmatch(r"[a-z]{2,3}", lang) and lang != "se":  # data/se/ holds the Q&A sites
+        if os.path.isdir(p) and re.fullmatch(r"[a-z]{2,3}", lang) and lang not in ("se", "howto"):  # data/se/ = Q&A sites, data/howto/ = How-to (not Wikipedia languages)
             try:
                 w = Wiki(lang, DATA)
             except Exception as e:  # incomplete / unreadable language: skip, don't kill the server
@@ -108,14 +109,15 @@ def url_title(t):
 
 
 # ------------------------------------------------------------------------------ layout
-def page(lang, title, body, q="", extra_head="", description="", qa=None):
+def page(lang, title, body, q="", extra_head="", description="", qa=None, howto=False):
     """qa: None for Wikipedia pages, else "all" or a Q&A site key (changes the search box target and highlights Q&A)."""
     u = UI.get(lang, UI["en"])
-    action = "/qa/search" if qa == "all" else f"/qa/{qa}/search" if qa else f"/{lang}/search"
-    placeholder = "Search Q&amp;A" if qa == "all" else f"Search {H.escape(QA.SITES[qa].name)}" if qa in QA.SITES else u["search"]
-    qalink = (f'<a class="lang qa{" cur" if qa else ""}" href="/qa/" title="Stack Exchange Q&amp;A (offline)">Q&amp;A</a>' if QA.SITES else "")
+    action = "/howto/search" if howto else "/qa/search" if qa == "all" else f"/qa/{qa}/search" if qa else f"/{lang}/search"
+    placeholder = "Search how-to guides" if howto else "Search Q&amp;A" if qa == "all" else f"Search {H.escape(QA.SITES[qa].name)}" if qa in QA.SITES else u["search"]
+    qalink = (f'<a class="lang qa{" cur" if qa and not howto else ""}" href="/qa/" title="Stack Exchange Q&amp;A (offline)">Q&amp;A</a>' if QA.SITES else "")
+    hwlink = (f'<a class="lang qa{" cur" if howto else ""}" href="/howto/" title="How-to guides (wikiHow dataset, offline)">How-to</a>' if HOWTO.STORE else "")
     langs = "".join(
-        f'<a class="lang{" cur" if k == lang and not qa else ""}" href="/{k}/" title="{H.escape(LANG_NAMES.get(k, (k, k))[1])}">{k.upper()}</a>'
+        f'<a class="lang{" cur" if k == lang and not qa and not howto else ""}" href="/{k}/" title="{H.escape(LANG_NAMES.get(k, (k, k))[1])}">{k.upper()}</a>'
         for k in WIKIS
     )
     d = WIKIS[lang].meta.get("dump_date", "") if lang in WIKIS else ""
@@ -126,20 +128,20 @@ def page(lang, title, body, q="", extra_head="", description="", qa=None):
 <meta name="description" content="{H.escape(description)}">
 <script>try{{var t=localStorage.getItem('xp-theme');if(t)document.documentElement.setAttribute('data-theme',t)}}catch(e){{}}</script>
 <link rel="stylesheet" href="/static/style.css">{extra_head}
-</head><body data-lang="{'qa' if qa else lang}">
+</head><body data-lang="{'qa' if qa or howto else lang}">
 <header class="top"><div class="bar">
 <a class="logo" href="/{lang}/">X<span>andPedia</span></a>
 <form class="sf" action="{action}" method="get" role="search" autocomplete="off">
 <input id="q" name="q" type="search" value="{H.escape(q)}" placeholder="{placeholder}" aria-label="{placeholder}" autocapitalize="off" spellcheck="false">
 <button type="submit" aria-label="{u['go']}">&#128269;</button><ul id="sug" hidden></ul></form>
-<nav class="nav"><span class="langs">{langs}{qalink}</span>
+<nav class="nav"><span class="langs">{langs}{qalink}{hwlink}</span>
 <a href="/{lang}/random" title="{u['random']}">&#127922;<span class="hide-s"> {u['random']}</span></a>
 <button id="theme" type="button" title="{u['theme']}" aria-label="{u['theme']}">&#9680;</button></nav>
 </div></header>
 <main>{body}</main>
-<footer class="foot">XandPedia · {'Stack Exchange Q&amp;A (offline)' if qa else H.escape(LANG_NAMES.get(lang, (lang, ''))[1])} {('· dump ' + fmt_date(d)) if d and not qa else ''} ·
+<footer class="foot">XandPedia · {'How-to guides (wikiHow dataset, offline)' if howto else 'Stack Exchange Q&amp;A (offline)' if qa else H.escape(LANG_NAMES.get(lang, (lang, ''))[1])} {('· dump ' + fmt_date(d)) if d and not qa and not howto else ''} ·
 <a href="/about">{u['about']}</a> · {u['noimg']} ·
-{'Posts <a href="https://creativecommons.org/licenses/by-sa/4.0/" rel="noopener">CC BY-SA</a> (2.5/3.0/4.0)' if qa else 'Text <a href="https://creativecommons.org/licenses/by-sa/4.0/" rel="noopener">CC BY-SA 4.0</a>'}</footer>
+{'Text from wikiHow, <a href="https://creativecommons.org/licenses/by-nc-sa/3.0/" rel="noopener">CC BY-NC-SA 3.0</a>, personal use' if howto else 'Posts <a href="https://creativecommons.org/licenses/by-sa/4.0/" rel="noopener">CC BY-SA</a> (2.5/3.0/4.0)' if qa else 'Text <a href="https://creativecommons.org/licenses/by-sa/4.0/" rel="noopener">CC BY-SA 4.0</a>'}</footer>
 <script src="/static/app.js"></script></body></html>"""
 
 
@@ -175,6 +177,7 @@ def toc_html(res, u):
 
 # ------------------------------------------------------------------------------ routes
 app.include_router(QA.router)
+app.include_router(HOWTO.router)
 
 
 @app.get("/healthz")
@@ -203,6 +206,8 @@ def home():
         + ('<h2 class="qh">Q&amp;A</h2><div class="cards">' + "".join(
             f'<a class="card" href="/qa/{k}/"><b>{H.escape(x.name)}</b><span>{H.escape(x.domain)}</span>'
             f'<small>{x.nq:,} questions · dump {fmt_date(x.dump_date)}</small></a>' for k, x in QA.SITES.items()) + '</div>' if QA.SITES else "")
+        + (('<h2 class="qh">How-to</h2><div class="cards"><a class="card" href="/howto/"><b>How-to guides</b><span>wikiHow dataset (2018)</span>'
+            f'<small>{HOWTO.STORE.n:,} guides · {HOWTO.STORE.steps:,} steps</small></a></div>') if HOWTO.STORE else "")
         + '</section>'
     )
     return page(first, "Home", body)
@@ -237,12 +242,23 @@ def about():
                     "every question page names the authors and links to the original. Closed or unanswered questions without votes, and negatively scored answers, are left out. "
                     "No Stack Overflow.</p><table class='wikitable'><tr><th>Site</th><th>Dump date</th><th>Questions</th><th>Answers</th><th>SQLite</th><th>Source</th></tr>"
                     + qr + "</table>")
+    hw_about = ""
+    if HOWTO.STORE:
+        m = HOWTO.STORE.meta
+        hw_about = ("<h2>How-to (wikiHow dataset)</h2><p>Step-by-step guides from the public <b>WikiHow research dataset</b> "
+                    "(Koupaee &amp; Wang 2018, <a href='https://arxiv.org/abs/1810.09305'>WikiHow: A Large Scale Text Summarization Dataset</a>), file "
+                    f"<code>wikihowAll.csv</code> (sha256 <code>{H.escape(m.get('csv_sha256','')[:16])}…</code>, mirrored on Hugging Face; wikihow.com itself was not crawled). "
+                    f"{HOWTO.STORE.n:,} guides ({int(m.get('csv_rows',0)):,} dataset rows, one per method), {HOWTO.STORE.steps:,} steps, "
+                    f"{os.path.getsize(HOWTO.STORE.path)/1e9:.2f} GB SQLite with FTS5 search. Content is from wikiHow, licensed "
+                    f"{HOWTO.LICENSE}; kept here for personal, non-commercial use, with a link to the original on every page. "
+                    "Limitations: a 2018 snapshot, text only (no images), no overviews or method names (methods are numbered), step text re-split from a flattened file "
+                    f"(about {int(m.get('flat_methods',0)):,} methods could not be split reliably and show their details as one block).</p>")
     body = f"""<article class="prose"><h1>About XandPedia</h1>
 <p>XandPedia is a fully offline reader for Wikipedia. It reads the official <code>pages-articles-multistream</code> dumps directly
 (kept compressed), finds a page through a small SQLite title index, decompresses only that ~100-page block, and converts the wikitext
 to HTML on the fly. No Kiwix, no ZIM files, no internet needed.</p>
 <table class="wikitable"><tr><th>Wiki</th><th>Dump date</th><th>Articles</th><th>Redirects</th><th>Dump size</th><th>Source</th></tr>{''.join(rows)}</table>
-{qa_about}<h2>License</h2><p>Article text comes from Wikipedia and is available under the
+{qa_about}{hw_about}<h2>License</h2><p>Article text comes from Wikipedia and is available under the
 <a href="https://creativecommons.org/licenses/by-sa/4.0/">Creative Commons Attribution-ShareAlike 4.0</a> license (CC BY-SA 4.0).
 Authors of each article are listed in its page history on the original site: every article page links to it. Text is shown as
 rendered by this reader; formatting and some templates are simplified.</p>
@@ -318,7 +334,8 @@ def search(lang: str, q: str = "", go: int = 0):
                          for x, r in hits)
             qa_box = (f'<aside class="qabox"><b>Also in Q&amp;A</b><ul>{li}</ul>'
                       f'<a href="/qa/search?q={urllib.parse.quote(q)}">All Q&amp;A results →</a></aside>')
-    body = (f'<article class="prose"><h1>{u["results"]} “{H.escape(q)}”</h1>{qa_box}'
+    hw_box = HOWTO.box_html(q, HOWTO.howto_hits(q, 4), "qabox hwbox") if (HOWTO.STORE and lang == "en") else ""
+    body = (f'<article class="prose"><h1>{u["results"]} “{H.escape(q)}”</h1>{qa_box}{hw_box}'
             + (f'<ul class="results">{items}</ul>' if items else f'<p>{u["none"]}</p>') + "</article>")
     return page(lang, f'{q}', body, q=q)
 

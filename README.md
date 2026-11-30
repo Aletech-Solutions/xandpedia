@@ -18,6 +18,9 @@ title and lead paragraph.
   (header link "Q&A" next to the language switch). Question pages show the question, answers (accepted first, then by
   score), votes, tags, authors, dates and a link to the original. Search per site and across all sites; the English
   Wikipedia results page shows an "Also in Q&A" box. See the Q&A section below.
+* **How-to (wikiHow dataset)**: about 129K step-by-step guides (215K dataset rows, one per method) under `/howto/` (header link
+  "How-to"), from the public WikiHow research dataset. Search, random guide, numbered steps grouped by method, and an "Also in
+  How-to" box on the English Wikipedia results and the Q&A cross search. See the How-to section below.
 * Dark mode (follows the system, toggle in the header), works on phones, random article, LRU cache of rendered pages.
 * Dump date, CC BY-SA 4.0 notice and a link back to the original article are on every page and on `/about`.
 
@@ -112,6 +115,28 @@ Q&A sizes (dump 2026-06-30; archive.org `.7z` download size, resulting `qa.sqlit
 
 Total about 3.4 GB on the drive (the `.7z` files are deleted after the build). English index files are 2.0 GB + 3.2 GB.
 
+## How-to (wikiHow research dataset)
+
+Source: the WikiHow research dataset (Koupaee & Wang 2018, "WikiHow: A Large Scale Text Summarization Dataset",
+<https://arxiv.org/abs/1810.09305>), file `wikihowAll.csv` (619,172,672 bytes, sha256
+`8ebf5bd485275af895aa83ea3e55c416fe76aa4fefc58e0b9e6d344852bde5aa`). The authors' GitHub repo and its Box links are gone, so the
+file comes from the Hugging Face mirror <https://huggingface.co/datasets/Lajvi/wikihowAll> (no login; the sha256 equals the
+mirror's LFS hash). wikihow.com was not crawled and no Kiwix/ZIM is involved. Kept at `XandPedia/data/howto/src/wikihowAll.csv`.
+
+Build (`python -m xandpedia.howtobuild`, streamed with the csv module, a couple of minutes, under 1 GB RAM) writes
+`data/howto/howto.sqlite`: `art` (one row per article, zlib JSON of methods > steps > headline + text), a contentless FTS5 table
+over title + step headlines + step text (first 6000 chars), porter stemming, bm25 weights title 10 / headlines 3 / text 1, and `meta`.
+Multi-word queries are AND first (filler words like "how to" are ignored), relaxed to OR over the rarer words. The CSV has one
+row per *method* (title with the method number glued on); the build re-joins methods into one article ("Method 1", "Method 2", ...)
+and recovers titles that end in digits ("Windows 7", "Vitamin B12"). Step text is re-split from the flattened `text` column and only
+trusted when its pieces match the number of step headlines; the other methods (about 10%) show the headline list plus the unsplit
+details. Dropped: malformed or empty rows. Routes: `/howto/`, `/howto/search?q=`, `/howto/a/<id>/<slug>`, `/howto/random`.
+Rebuild: `bash update-linux.sh howto` (`update-windows.bat --howto`; `--force` re-downloads the CSV). The data is static.
+
+Content is wikiHow's, licensed **CC BY-NC-SA 3.0** (shown on every page with a link to wikiHow; the dataset has no URLs, so the link is
+derived from the title), personal non-commercial use only. Limitations: 2018 snapshot, text only (no images), no overview/intro
+text or method names, some steps unsplit, derived wikiHow links may not match renamed articles.
+
 ## Sizes (YYYYMMDD = dump date)
 
 | Item | Portuguese | English |
@@ -136,6 +161,7 @@ XandPedia/
             search.sqlite  FTS5 over title + lead paragraph
   data/pt/  same for ptwiki
   data/se/<site>/qa.sqlite   Stack Exchange Q&A (askubuntu, superuser, unix, serverfault)
+  data/howto/howto.sqlite    How-to guides (wikiHow dataset); data/howto/src/wikihowAll.csv is the source file
   app/      source code (also the Docker build context: docker/Dockerfile, requirements.txt)
   logs/     download / build logs
 ```
@@ -163,3 +189,6 @@ Code: the git repository in `XandPedia/source` on this SSD (local git, no remote
 
 Stack Exchange posts: CC BY-SA 2.5, 3.0 or 4.0 depending on the date of each post (shown on every post), from the official
 data dump on <https://archive.org/details/stackexchange_20260630>; authors are named on each post and the page links to the original.
+
+How-to guides: text of wikiHow articles from the WikiHow research dataset (Koupaee & Wang 2018), CC BY-NC-SA 3.0
+(<https://creativecommons.org/licenses/by-nc-sa/3.0/>), non-commercial; mirror <https://huggingface.co/datasets/Lajvi/wikihowAll>.

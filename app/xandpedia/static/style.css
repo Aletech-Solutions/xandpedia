@@ -99,3 +99,15 @@ sup.ref{font-size:.75em;line-height:0}sup.ref a{padding:0 1px}.cn{color:var(--mu
 .qabox{float:right;width:290px;margin:0 0 12px 18px;padding:10px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel);font-size:.9rem}
 .qabox ul{list-style:none;padding:0;margin:6px 0}.qabox li{padding:4px 0}.qabox small{color:var(--mut);display:block}
 @media (max-width:640px){.qabox{float:none;width:auto;margin:10px 0}.post{gap:8px}.post .vote{width:36px}.post.acc{margin-left:-6px;padding-left:6px}.qa .title{font-size:1.3rem}}
+
+/* ---- How-to ---- */
+.howto{max-width:820px;margin:0 auto}.howto .title{font-family:system-ui,sans-serif;font-weight:600;font-size:1.7rem}
+.meth{font-size:1.2rem;margin:1.6em 0 .3em;padding-bottom:4px;border-bottom:2px solid var(--accent)}
+.steps{list-style:none;counter-reset:st;padding:0;margin:.4em 0}
+.steps>li{counter-increment:st;position:relative;padding:12px 0 12px 52px;border-bottom:1px solid var(--line);min-height:56px}
+.steps>li::before{content:counter(st);position:absolute;left:0;top:10px;width:36px;height:36px;border-radius:50%;background:var(--accent);color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center}
+.sh{display:block;font-size:1.05rem}.steps .content p{margin:.4em 0}.steps .content ul{margin:.3em 0 .3em 1.2em;padding:0}
+.steps .content{overflow-wrap:anywhere}.flatnote{margin-top:.8em;color:var(--mut);font-size:.88rem;font-style:italic}.flatx{border-left:3px solid var(--line);padding-left:12px}
+.howres li{display:block}.howres a{font-weight:600}
+.hwbox{margin-top:0}
+@media (max-width:640px){.steps>li{padding-left:44px}.steps>li::before{width:30px;height:30px;font-size:.9rem}.howto .title{font-size:1.4rem}}
