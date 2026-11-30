@@ -99,8 +99,12 @@ class Store:
         core = list(dict.fromkeys(t for t in toks if t not in STOP)) or list(dict.fromkeys(toks))
         if not core:
             return []
-        rows = self._fts(core[:12], 150)
         c = self.conn()
+        if len(core) == 1 and len(core[0]) >= 3:
+            ranked = self._single_word(core[0])
+            if ranked:
+                return self._fetch(ranked[offset: offset + limit])
+        rows = self._fts(core[:12], 150)
         try:  # candidates whose *title* has all the words (a bm25 top-150 over the whole text can miss the obvious guide)
             tq = "title : (" + " AND ".join(f'"{t}"' for t in core[:12]) + ")"
             seen = {i for i, _ in rows}
@@ -120,16 +124,61 @@ class Store:
             bonus = 8 * frac + (6 if frac == 1 else 0) + (8 if set(ts) == qs else 0) - 0.4 * len(allw)
             scored.append((0.4 * r - bonus, i))
         scored.sort()
-        rows = [(i, 0) for _, i in scored[offset: offset + limit]]
-        if not rows:
+        return self._fetch([i for _, i in scored[offset: offset + limit]])
+
+    def _fetch(self, ids):
+        if not ids:
             return []
-        marks = ",".join("?" * len(rows))
-        info = {r[0]: r for r in c.execute(f"SELECT id, title, nsec, nsteps, data FROM art WHERE id IN ({marks})", [i for i, _ in rows])}
+        marks = ",".join("?" * len(ids))
+        info = {r[0]: r for r in self.conn().execute(f"SELECT id, title, nsec, nsteps, data FROM art WHERE id IN ({marks})", ids)}
         out = []
-        for i, _ in rows:
+        for i in ids:
             r = info.get(i)
             if r:
                 out.append({"id": r[0], "title": r[1], "nsec": r[2], "nsteps": r[3], "snippet": snippet(r[4])})
+        return out
+
+    _single: dict = {}
+
+    def _single_word(self, w):
+        """Ranking for one-word queries: among guides whose title has the word, prefer titles built from words that
+        commonly appear next to it (How to Train a Dog, How to Care for a Dog) over odd one-offs (How to Dog Sit,
+        How to Cook Lemongrass Dog), and richer guides over tiny ones. Cached per word."""
+        hit = Store._single.get(w)
+        if hit is not None:
+            return hit
+        c = self.conn()
+        try:
+            ids = [r[0] for r in c.execute("SELECT rowid FROM fts WHERE fts MATCH ? LIMIT 4000", (f'title : "{w}"*',))]
+        except sqlite3.OperationalError:
+            ids = []
+        if not ids:
+            Store._single[w] = []
+            return []
+        marks = ",".join("?" * len(ids))
+        rows = c.execute(f"SELECT id, title, nsteps FROM art WHERE id IN ({marks})", ids).fetchall()
+        sw = stem(w)
+        words = {}
+        cooc = {}
+        for i, t, n in rows:
+            ws = [stem(x) for x in re.findall(r"\w+", t.lower(), re.U) if x not in STOP]
+            others = [x for x in ws if x != sw]
+            words[i] = (ws, others)
+            for x in set(others):
+                cooc[x] = cooc.get(x, 0) + 1
+        import math
+        scored = []
+        for i, t, n in rows:
+            ws, others = words[i]
+            if sw not in ws:
+                continue
+            common = sum(math.log1p(cooc[x]) for x in others) / len(others) if others else 0.0
+            scored.append((-(common + 0.6 * math.log1p(n) - 0.45 * abs(len(others) - 2)), i))
+        scored.sort()
+        out = [i for _, i in scored[:600]]
+        if len(Store._single) > 500:
+            Store._single.clear()
+        Store._single[w] = out
         return out
 
 
@@ -170,15 +219,15 @@ def wikihow_url(title):
     return "https://www.wikihow.com/" + urllib.parse.quote(t)
 
 
-def hpage(title, body, q="", description=""):
+def hpage(title, body, q="", description="", kind=""):
     from .server import page
-    return page("en", title, body, q=q, description=description, howto=True)
+    return page("en", title, body, q=q, description=description, howto=True, kind=kind)
 
 
 def result_li(r):
     n = f'{r["nsec"]} methods · ' if r["nsec"] > 1 else ""
     return (f'<li><div><a href="/howto/a/{r["id"]}/{slug(r["title"])}">{H.escape(r["title"])}</a>'
-            f'<p>{H.escape(r["snippet"])}</p><div class="tags"><small>{n}{r["nsteps"]} steps</small></div></div></li>')
+            f'<p>{H.escape(fix_runon(r["snippet"]))}</p><div class="tags"><small>{n}{r["nsteps"]} steps</small></div></div></li>')
 
 
 def howto_hits(q, n=4):
@@ -198,9 +247,29 @@ def box_html(q, hits, cls="qabox"):
             f'<a href="/howto/search?q={urllib.parse.quote(q)}">All How-to results →</a></aside>')
 
 
+_RUNON = re.compile(r"(?<![\w./@:#~%=-])([a-z]{2,})\.([A-Z][a-z]+)")
+_NOSPLIT = {"www", "com", "org", "net", "edu", "gov", "etc", "vs", "inc", "ltd", "jr", "sr", "dr", "mr", "mrs", "ms", "st", "no", "co",
+            "js", "py", "html", "htm", "php", "txt", "doc", "pdf", "exe", "app", "io", "tv", "fm", "us", "uk", "ca", "au", "de"}
+
+
+def fix_runon(text):
+    """The dataset lost the space after some sentence ends ("left.Avoid"). Insert it back for lowercase-word + "." + Capitalized-word only;
+    leaves "e.g.", "U.S.", file names ("notes.Txt"), domains ("www.Example") and anything with a path/URL character before it alone."""
+    if "." not in text or "://" in text:
+        return text
+
+    def sub(m):
+        w, nxt = m.group(1), m.group(2)
+        if w in _NOSPLIT or nxt.lower() in _NOSPLIT:
+            return m.group(0)
+        return f"{w}. {nxt}"
+    return _RUNON.sub(sub, text)
+
+
 def blocks(text):
     """plain step text -> html paragraphs; a block of several lines becomes a bullet list"""
     out = []
+    text = fix_runon(text)
     for b in re.split(r"\n\s*\n", text.strip()):
         lines = [l.strip() for l in b.split("\n") if l.strip()]
         if not lines:
@@ -232,7 +301,7 @@ def howto_home():
     feat = "".join(f'<li><a href="/howto/a/{i}/{slug(t)}">{H.escape(t)}</a><span>{ns} steps</span></li>' for i, t, nsec, ns in s.sample(8))
     topics = " ".join(f'<a class="tag" href="/howto/search?q={urllib.parse.quote(t)}">{H.escape(t)}</a>' for t in TOPICS)
     body = (f'<section class="hero"><h1>How-to</h1><p>{s.n:,} step-by-step guides · {s.steps:,} steps · from the wikiHow dataset (2018 snapshot)</p>'
-            '<form class="bigsearch" action="/howto/search" method="get"><input name="q" type="search" placeholder="Search how-to guides…" autofocus></form>'
+            '<form class="bigsearch" action="/howto/search" method="get"><input name="q" type="search" placeholder="Search how-to guides…"></form>'
             '<a class="btn" href="/howto/random">Random guide</a></section>'
             f'<section class="prose"><h2>Browse by topic</h2><div class="tags">{topics}</div>'
             f'<h2>A few guides</h2><ul class="feat">{feat}</ul></section>')
@@ -266,20 +335,21 @@ def howto_article(aid: int, sl: str = ""):
     s = need()
     r = s.get(aid)
     if not r:
-        return HTMLResponse(hpage("Not found", "<article class='prose'><h1>Not in the offline copy</h1><p>No how-to guide with this id.</p></article>"), 404)
+        return HTMLResponse(hpage("Not found", "<article class='prose'><h1>Not in the offline copy</h1><p>No how-to guide with this id.</p>"
+                                  "<p><a href='/howto/'>Browse how-to guides</a> or use the search box above.</p></article>"), 404)
     _, title, nsec, nsteps, flat, blob = r
     want = slug(title)
     if sl != want:
         return RedirectResponse(f"/howto/a/{aid}/{want}", 301)
     d = json.loads(zlib.decompress(blob).decode("utf-8"))
-    parts = [f'<article class="howto"><h1 class="title">{H.escape(title)}</h1>',
+    parts = [f'<article class="howto" data-checklist="1"><h1 class="title">{H.escape(title)}</h1>',
              f'<div class="qmeta">{nsec} method{"s" if nsec != 1 else ""} · {nsteps} steps · wikiHow</div>']
     for sec in d["sec"]:
         if sec["label"]:
             parts.append(f'<h2 class="meth">{H.escape(sec["label"])}</h2>')
         items = []
         for h, t in sec["steps"]:
-            items.append(f'<li>{"<b class=sh>" + H.escape(h) + "</b>" if h else ""}<div class="content">{blocks(t) if t else ""}</div></li>')
+            items.append(f'<li>{"<b class=sh>" + H.escape(fix_runon(h)) + "</b>" if h else ""}<div class="content">{blocks(t) if t else ""}</div></li>')
         parts.append(f'<ol class="steps">{"".join(items)}</ol>')
         if sec.get("extra"):
             parts.append('<div class="flatnote">In the source dataset the details of this method are not separated per step:</div>'
@@ -290,4 +360,4 @@ def howto_article(aid: int, sl: str = ""):
         f'<a href="https://arxiv.org/abs/1810.09305" rel="noopener">arXiv:1810.09305</a>), 2018 snapshot · licensed {LICENSE}, '
         f'personal non-commercial use · no images offline.</div></article>')
     first = next((x[0] for sec in d["sec"] for x in sec["steps"] if x[0]), "")
-    return hpage(title, "".join(parts), description=first[:200])
+    return hpage(title, "".join(parts), description=fix_runon(first)[:200], kind="howto")

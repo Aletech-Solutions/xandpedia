@@ -357,9 +357,9 @@ def site_or_404(key: str) -> Site:
     return s
 
 
-def qpage(title, body, site=None, q="", description=""):
+def qpage(title, body, site=None, q="", description="", kind=""):
     from .server import page
-    return page("en", title, body, q=q, description=description, qa=site or "all")
+    return page("en", title, body, q=q, description=description, qa=site or "all", kind=kind)
 
 
 def result_li(site: Site, r, show_site=False):
@@ -368,6 +368,21 @@ def result_li(site: Site, r, show_site=False):
     return (f'<li>{badge}<div><a href="/qa/{site.key}/q/{r["id"]}/{slug(r["title"])}">{H.unescape(H.escape(r["title"]))}</a>'
             + (f' <small class="site">{H.escape(site.name)}</small>' if show_site else "")
             + f'<p>{H.escape(r["snippet"])}</p><div class="tags">{tags} <small>{r["answers"]} answer{"s" if r["answers"] != 1 else ""}</small></div></div></li>')
+
+
+def random_picks(n=4):
+    """n random (site, id, title) across sites, for the home page."""
+    out = []
+    if not SITES:
+        return out
+    sites = list(SITES.values())
+    for k in range(n):
+        s = sites[k % len(sites)]
+        i = s.random_id()
+        r = s.conn().execute("SELECT title FROM q WHERE id=?", (i,)).fetchone() if i else None
+        if r:
+            out.append((s, i, r[0]))
+    return out
 
 
 def qa_hits(q: str, per_site=3):
@@ -397,7 +412,7 @@ def qa_home():
         f'<a class="card" href="/qa/{k}/"><b>{H.escape(s.name)}</b><span>{H.escape(s.domain)}</span>'
         f'<small>{s.nq:,} questions · {s.na:,} answers · dump {fmt_date(s.dump_date)}</small></a>' for k, s in SITES.items())
     body = ('<section class="hero"><h1>Q&amp;A</h1><p>Stack Exchange, offline: Ubuntu, Windows, Linux and sysadmin questions with their answers.</p>'
-            '<form class="bigsearch" action="/qa/search" method="get"><input name="q" type="search" placeholder="Search all Q&amp;A sites…" autofocus></form>'
+            '<form class="bigsearch" action="/qa/search" method="get"><input name="q" type="search" placeholder="Search all Q&amp;A sites…"></form>'
             f'<div class="cards">{cards}</div></section>')
     return qpage("Q&A", body)
 
@@ -422,13 +437,21 @@ def qa_search_all(q: str = ""):
     return qpage(q, body, q=q)
 
 
+@router.get("/qa/random")
+def qa_random():
+    s = random.choice(list(SITES.values())) if SITES else None
+    if not s:
+        raise HTTPException(404)
+    return RedirectResponse(f"/qa/{s.key}/q/{s.random_id()}", 302, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/qa/{site}/", response_class=HTMLResponse)
 def site_home(site: str):
     s = site_or_404(site)
     items = "".join(f'<li><a href="/qa/{site}/q/{i}/{slug(t)}">{H.escape(t)}</a><span>{sc} votes · {n} answers · {H.escape(" ".join(tg.split()[:4]))}</span></li>'
                     for i, t, sc, n, tg in s.popular(15))
     body = (f'<section class="hero"><h1>{H.escape(s.name)}</h1><p>{s.nq:,} questions · {s.na:,} answers · dump {fmt_date(s.dump_date)}</p>'
-            f'<form class="bigsearch" action="/qa/{site}/search" method="get"><input name="q" type="search" placeholder="Search {H.escape(s.name)}…" autofocus></form>'
+            f'<form class="bigsearch" action="/qa/{site}/search" method="get"><input name="q" type="search" placeholder="Search {H.escape(s.name)}…"></form>'
             f'<a class="btn" href="/qa/{site}/random">Random question</a></section>'
             f'<section class="prose"><h2>Top questions</h2><ul class="feat">{items}</ul></section>')
     return qpage(s.name, body, site=site)
@@ -452,7 +475,7 @@ def site_search(site: str, q: str = "", page: int = 1):
     nxt = (f'<p class="more"><a href="/qa/{site}/search?q={urllib.parse.quote(q)}&page={page+1}">Next →</a></p>'
            if len(rs) == 20 else "")
     body = (f'<article class="prose"><h1>{H.escape(s.name)}: “{H.escape(q)}”</h1>'
-            f'<p class="alt"><a href="/qa/search?q={urllib.parse.quote(q)}">Search all Q&amp;A sites</a></p>'
+            f'<p class="alt"><a href="/qa/search?q={urllib.parse.quote(q)}">Search all Q&amp;A sites</a> · <a href="/search?q={urllib.parse.quote(q)}">Search everything</a></p>'
             + (f'<ul class="results qres">{"".join(result_li(s, r) for r in rs)}</ul>{nxt}' if rs else "<p>No results.</p>") + "</article>")
     return qpage(q, body, site=site, q=q)
 
@@ -482,6 +505,7 @@ def answer_redirect(site: str, aid: int):
 def notfound(s: Site, qid, orig):
     body = (f'<article class="prose"><h1>Not in the offline copy</h1><p>This {H.escape(s.name)} post (#{qid}) is not in the offline copy '
             f'(unanswered or closed questions with no votes are left out, and the dump is a snapshot).</p>'
+            f'<p><a href="/qa/{s.key}/">Browse {H.escape(s.name)}</a> or search above.</p>'
             f'<p>Original: <a href="{H.escape(orig, True)}" rel="noopener">{H.escape(orig)}</a> (needs internet).</p></article>')
     return HTMLResponse(qpage("Not found", body, site=s.key), 404)
 
@@ -521,4 +545,4 @@ def question_page(site: str, qid: int, sl: str = ""):
         f'see the link on each post) · <a href="https://stackoverflow.com/legal/terms-of-service/public-network#licensing" rel="noopener">attribution terms</a> · '
         f'no images are included offline.</div></article>')
     plain = plain_text(zlib.decompress(body).decode("utf-8", "replace"))[:200]
-    return qpage(title, "".join(parts), site=site, description=plain)
+    return qpage(title, "".join(parts), site=site, description=plain, kind="question")

@@ -1,4 +1,5 @@
 """XandPedia web reader (FastAPI). Reads dumps + indexes from XP_DATA (mounted read-only)."""
+import difflib
 import html as H
 import os
 import re
@@ -7,12 +8,13 @@ import time
 import urllib.parse
 from collections import OrderedDict
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 
 from .render import Renderer, plain
-from .store import Wiki
+from .store import Wiki, norm_key
 from . import qa as QA
 from . import howto as HOWTO
 
@@ -36,6 +38,29 @@ UI = {
 app = FastAPI(title="XandPedia", docs_url=None, redoc_url=None, openapi_url=None)
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+app.add_middleware(GZipMiddleware, minimum_size=700, compresslevel=5)
+
+
+def _static_version():
+    try:
+        return str(int(max(os.path.getmtime(os.path.join(STATIC, f)) for f in os.listdir(STATIC))))
+    except OSError:
+        return "0"
+
+
+STATIC_V = _static_version()
+
+
+@app.middleware("http")
+async def cache_headers(request: Request, call_next):
+    resp = await call_next(request)
+    p = request.url.path
+    if p.startswith("/static/"):
+        # url carries ?v=<mtime>, so the file can be cached hard; without it keep a short cache
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable" if request.query_params.get("v") else "public, max-age=3600"
+    elif "cache-control" not in resp.headers and resp.status_code == 200 and resp.headers.get("content-type", "").startswith("text/html"):
+        resp.headers["Cache-Control"] = "private, max-age=60"
+    return resp
 
 WIKIS: dict[str, Wiki] = {}
 
@@ -109,40 +134,54 @@ def url_title(t):
 
 
 # ------------------------------------------------------------------------------ layout
-def page(lang, title, body, q="", extra_head="", description="", qa=None, howto=False):
-    """qa: None for Wikipedia pages, else "all" or a Q&A site key (changes the search box target and highlights Q&A)."""
+def page(lang, title, body, q="", extra_head="", description="", qa=None, howto=False, kind="", section=None):
+    """qa: None for Wikipedia pages, else "all" or a Q&A site key. kind: article/question/howto (enables bookmarks + recent list).
+    section: override for the highlighted header section (home, about)."""
     u = UI.get(lang, UI["en"])
-    action = "/howto/search" if howto else "/qa/search" if qa == "all" else f"/qa/{qa}/search" if qa else f"/{lang}/search"
-    placeholder = "Search how-to guides" if howto else "Search Q&amp;A" if qa == "all" else f"Search {H.escape(QA.SITES[qa].name)}" if qa in QA.SITES else u["search"]
-    qalink = (f'<a class="lang qa{" cur" if qa and not howto else ""}" href="/qa/" title="Stack Exchange Q&amp;A (offline)">Q&amp;A</a>' if QA.SITES else "")
-    hwlink = (f'<a class="lang qa{" cur" if howto else ""}" href="/howto/" title="How-to guides (wikiHow dataset, offline)">How-to</a>' if HOWTO.STORE else "")
+    sec = "howto" if howto else "qa" if qa else (section or "wiki")
     langs = "".join(
-        f'<a class="lang{" cur" if k == lang and not qa and not howto else ""}" href="/{k}/" title="{H.escape(LANG_NAMES.get(k, (k, k))[1])}">{k.upper()}</a>'
-        for k in WIKIS
-    )
+        f'<a class="lang{" cur" if k == lang and sec == "wiki" else ""}" href="/{k}/" title="{H.escape(LANG_NAMES.get(k, (k, k))[1])}" '
+        f'aria-label="{H.escape(LANG_NAMES.get(k, (k, k))[1])}">{k.upper()}</a>' for k in WIKIS)
+
+    def cur(x):
+        return ' class="sec cur" aria-current="page"' if sec == x else ' class="sec"'
+    rnd = "/howto/random" if sec == "howto" else "/qa/random" if sec == "qa" else f"/{lang}/random"
     d = WIKIS[lang].meta.get("dump_date", "") if lang in WIKIS else ""
+    ph = "Search Wikipedia, Q&amp;A and How-to" if lang == "en" else u["search"]
+    foot_name = 'How-to guides (wikiHow dataset, offline)' if howto else 'Stack Exchange Q&amp;A (offline)' if qa else H.escape(LANG_NAMES.get(lang, (lang, ''))[1])
     return f"""<!doctype html>
-<html lang="{lang}"><head><meta charset="utf-8">
+<html lang="{lang if not (qa or howto) else 'en'}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{H.escape(title)} – XandPedia</title>
 <meta name="description" content="{H.escape(description)}">
-<script>try{{var t=localStorage.getItem('xp-theme');if(t)document.documentElement.setAttribute('data-theme',t)}}catch(e){{}}</script>
-<link rel="stylesheet" href="/static/style.css">{extra_head}
-</head><body data-lang="{'qa' if qa or howto else lang}">
+<script>try{{var s=localStorage,r=document.documentElement,t=s.getItem('xp-theme'),f=s.getItem('xp-fs'),w=s.getItem('xp-width');if(t)r.setAttribute('data-theme',t);if(f)r.style.setProperty('--fs',f);if(w)r.setAttribute('data-width',w)}}catch(e){{}}</script>
+<link rel="stylesheet" href="/static/style.css?v={STATIC_V}">{extra_head}
+</head><body data-lang="{'qa' if qa else 'howto' if howto else lang}" data-wlang="{lang}" data-section="{sec}" data-kind="{kind}">
+<a class="skip" href="#main">Skip to content</a>
 <header class="top"><div class="bar">
-<a class="logo" href="/{lang}/">X<span>andPedia</span></a>
-<form class="sf" action="{action}" method="get" role="search" autocomplete="off">
-<input id="q" name="q" type="search" value="{H.escape(q)}" placeholder="{placeholder}" aria-label="{placeholder}" autocapitalize="off" spellcheck="false">
-<button type="submit" aria-label="{u['go']}">&#128269;</button><ul id="sug" hidden></ul></form>
-<nav class="nav"><span class="langs">{langs}{qalink}{hwlink}</span>
-<a href="/{lang}/random" title="{u['random']}">&#127922;<span class="hide-s"> {u['random']}</span></a>
-<button id="theme" type="button" title="{u['theme']}" aria-label="{u['theme']}">&#9680;</button></nav>
-</div></header>
-<main>{body}</main>
-<footer class="foot">XandPedia · {'How-to guides (wikiHow dataset, offline)' if howto else 'Stack Exchange Q&amp;A (offline)' if qa else H.escape(LANG_NAMES.get(lang, (lang, ''))[1])} {('· dump ' + fmt_date(d)) if d and not qa and not howto else ''} ·
+<a class="logo" href="/" aria-label="XandPedia home">X<span>andPedia</span></a>
+<form class="sf" action="/search" method="get" role="search" autocomplete="off">
+<input type="hidden" name="lang" value="{lang if lang in WIKIS else 'en'}">
+<input id="q" name="q" type="search" value="{H.escape(q)}" placeholder="{ph}" aria-label="Search XandPedia" autocapitalize="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="sug">
+<button type="submit" aria-label="{u['go']}">&#128269;</button><ul id="sug" role="listbox" aria-label="Suggestions" hidden></ul></form>
+<div class="tools" role="group" aria-label="Reading options">
+<button id="fsm" type="button" title="Smaller text" aria-label="Smaller text">A&minus;</button><button id="fsp" type="button" title="Larger text" aria-label="Larger text">A+</button>
+<button id="wid" type="button" class="hide-s" title="Reading width" aria-label="Toggle reading width" aria-pressed="false">&harr;</button>
+<button id="theme" type="button" title="{u['theme']}" aria-label="{u['theme']}">&#9680;</button></div>
+</div>
+<nav class="secnav" aria-label="Sections"><div class="bar2">
+<span class="hgrp"><a{cur('wiki')} href="/{lang if lang in WIKIS else 'en'}/">Wikipedia</a>{langs}</span>
+{'<a' + cur('qa') + ' href="/qa/" title="Stack Exchange Q&amp;A (offline)">Q&amp;A</a>' if QA.SITES else ""}
+{'<a' + cur('howto') + ' href="/howto/" title="How-to guides (wikiHow dataset, offline)">How-to</a>' if HOWTO.STORE else ""}
+<span class="sp"></span>
+<a class="sec2" href="{rnd}" title="{u['random']}">&#127922; {u['random']}</a>
+<a class="sec2{' cur' if sec == 'about' else ''}" href="/about">{u['about']}</a>
+</div></nav></header>
+<main id="main" tabindex="-1">{body}</main>
+<footer class="foot">XandPedia · {foot_name} {('· dump ' + fmt_date(d)) if d and not qa and not howto else ''} ·
 <a href="/about">{u['about']}</a> · {u['noimg']} ·
 {'Text from wikiHow, <a href="https://creativecommons.org/licenses/by-nc-sa/3.0/" rel="noopener">CC BY-NC-SA 3.0</a>, personal use' if howto else 'Posts <a href="https://creativecommons.org/licenses/by-sa/4.0/" rel="noopener">CC BY-SA</a> (2.5/3.0/4.0)' if qa else 'Text <a href="https://creativecommons.org/licenses/by-sa/4.0/" rel="noopener">CC BY-SA 4.0</a>'}</footer>
-<script src="/static/app.js"></script></body></html>"""
+<script src="/static/app.js?v={STATIC_V}" defer></script></body></html>"""
 
 
 def render_article(lang: str, wiki: Wiki, hit):
@@ -165,14 +204,58 @@ def toc_html(res, u):
     items = [(l, i, t) for l, i, t in res.toc if l <= 4]
     if len(items) < 4:
         return ""
-    out, stack = [], []
-    for lvl, hid, txt in items:
-        while stack and stack[-1] >= lvl:
-            stack.pop()
-            out.append("</ol></li>" if False else "")
-        out.append(f'<li class="l{lvl}"><a href="#{H.escape(hid, quote=True)}">{H.escape(txt)}</a></li>')
-        stack.append(lvl)
-    return f'<details class="toc"><summary>{u["contents"]}</summary><ol>' + "".join(out) + "</ol></details>"
+    out = [f'<li class="l{lvl}"><a href="#{H.escape(hid, quote=True)}">{H.escape(txt)}</a></li>' for lvl, hid, txt in items]
+    return f'<nav class="toc" aria-label="{u["contents"]}"><details open><summary>{u["contents"]}</summary><ol>' + "".join(out) + "</ol></details></nav>"
+
+
+def wiki_li(lang, r):
+    return (f'<li{" class=exact" if r.get("exact") else ""}><a href="/{lang}/wiki/{url_title(r["title"])}">{H.escape(r["title"])}</a>'
+            f'<p>{H.escape(r["snippet"])}</p></li>')
+
+
+def did_you_mean(w: Wiki, text: str, n=8):
+    """Closest titles for a missing page: shrink the typed title until a prefix matches, add full-text hits, rank by similarity."""
+    key = re.sub(r"\s+", " ", text.replace("_", " ")).strip()
+    if not key:
+        return []
+    cands = {}
+
+    def add(t):
+        if t and t not in cands:
+            cands[t] = difflib.SequenceMatcher(None, key.casefold(), t.casefold()).ratio()
+
+    # one-letter typos (missing, extra, swapped, wrong letter): exact lookups of every variant of the normalised title
+    nk = norm_key(key)
+    if 3 <= len(nk) <= 28:
+        alpha = "abcdefghijklmnopqrstuvwxyz"
+        vs = set()
+        for i in range(len(nk) + 1):
+            if i < len(nk):
+                vs.add(nk[:i] + nk[i + 1:])
+                if i + 1 < len(nk):
+                    vs.add(nk[:i] + nk[i + 1] + nk[i] + nk[i + 2:])
+                vs.update(nk[:i] + ch + nk[i + 1:] for ch in alpha)
+            vs.update(nk[:i] + ch + nk[i:] for ch in alpha)
+        vs.discard(nk)
+        vs = list(vs)
+        c = w._conn("index")
+        for j in range(0, len(vs), 500):
+            part = vs[j:j + 500]
+            for t, tg, at in c.execute(
+                    f"SELECT p.title, p.target, a.title FROM pages p LEFT JOIN pages a ON a.id=p.target WHERE p.key IN ({','.join('?' * len(part))})", part):
+                add(at if tg is not None else t)
+    for L in range(len(key), max(2, len(key) - 12), -1):
+        for s_ in w.suggest(key[:L], 10):
+            add(s_["to"] or s_["title"])
+        if len(cands) >= 5:
+            break
+    try:
+        for r in w.search(key, 8):
+            add(r["title"])
+    except Exception:
+        pass
+    ranked = sorted(cands.items(), key=lambda kv: -kv[1])
+    return [t for t, sc in ranked[:n] if sc > 0.3]
 
 
 # ------------------------------------------------------------------------------ routes
@@ -188,29 +271,42 @@ def healthz():
 @app.get("/", response_class=HTMLResponse)
 def home():
     if not WIKIS:
-        return HTMLResponse(page("en", "No data", "<h1>XandPedia</h1><p>No wiki data found in the mounted data folder. "
-                                 "See the README to download the dumps and build the indexes.</p>") if False else _nodata(), 200)
-    cards = []
+        return HTMLResponse(_nodata(), 200)
+    first = next(iter(WIKIS))
+    wcards, wpicks = [], []
     for k, w in WIKIS.items():
         name, long = LANG_NAMES.get(k, (k, k))
         m = w.meta
-        cards.append(
-            f'<a class="card" href="/{k}/"><b>{name}</b><span>{H.escape(long)}</span>'
-            f'<small>{int(m.get("articles", 0)):,} articles · dump {fmt_date(m.get("dump_date"))}</small></a>'
-        )
-    first = next(iter(WIKIS))
+        wcards.append(f'<a class="card" href="/{k}/"><b>{name}</b><span>{H.escape(long)}</span>'
+                      f'<small>{int(m.get("articles", 0)):,} articles · dump {fmt_date(m.get("dump_date"))}</small></a>')
+    for _ in range(4):
+        h = WIKIS[first].random_hit()
+        if h:
+            wpicks.append(f'<li><a href="/{first}/wiki/{url_title(h.title)}">{H.escape(h.title)}</a></li>')
+
+    def grp(title, href, cards, picks, more=""):
+        return (f'<section class="grp"><h2><a href="{href}">{title}</a></h2><div class="cards">{cards}</div>'
+                f'<ul class="picks" aria-label="Random picks">{picks}</ul>{more}</section>')
+    groups = [grp("Wikipedia", f"/{first}/", "".join(wcards), "".join(wpicks))]
+    if QA.SITES:
+        qc = "".join(f'<a class="card" href="/qa/{k}/"><b>{H.escape(x.name)}</b><span>{H.escape(x.domain)}</span>'
+                     f'<small>{x.nq:,} questions · {x.na:,} answers</small></a>' for k, x in QA.SITES.items())
+        qp = "".join(f'<li><a href="/qa/{x.key}/q/{i}/{QA.slug(t)}">{H.escape(t)}</a> <small>{H.escape(x.name)}</small></li>' for x, i, t in QA.random_picks(4))
+        groups.append(grp("Q&amp;A", "/qa/", qc, qp))
+    if HOWTO.STORE:
+        hc = (f'<a class="card" href="/howto/"><b>How-to guides</b><span>wikiHow dataset (2018)</span>'
+              f'<small>{HOWTO.STORE.n:,} guides · {HOWTO.STORE.steps:,} steps</small></a>')
+        hp = "".join(f'<li><a href="/howto/a/{i}/{HOWTO.slug(t)}">{H.escape(t)}</a></li>' for i, t, _n, _s in HOWTO.STORE.sample(4))
+        groups.append(grp("How-to", "/howto/", hc, hp))
     body = (
-        '<section class="hero"><h1>XandPedia</h1><p>Wikipedia, offline.</p>'
-        f'<form class="bigsearch" action="/{first}/search" method="get"><input name="q" type="search" placeholder="Search…" autofocus></form>'
-        f'<div class="cards">{"".join(cards)}</div>'
-        + ('<h2 class="qh">Q&amp;A</h2><div class="cards">' + "".join(
-            f'<a class="card" href="/qa/{k}/"><b>{H.escape(x.name)}</b><span>{H.escape(x.domain)}</span>'
-            f'<small>{x.nq:,} questions · dump {fmt_date(x.dump_date)}</small></a>' for k, x in QA.SITES.items()) + '</div>' if QA.SITES else "")
-        + (('<h2 class="qh">How-to</h2><div class="cards"><a class="card" href="/howto/"><b>How-to guides</b><span>wikiHow dataset (2018)</span>'
-            f'<small>{HOWTO.STORE.n:,} guides · {HOWTO.STORE.steps:,} steps</small></a></div>') if HOWTO.STORE else "")
-        + '</section>'
+        '<section class="hero"><h1>XandPedia</h1><p>Wikipedia, Q&amp;A and how-to guides, all offline.</p>'
+        f'<form class="bigsearch" action="/search" method="get" role="search"><input type="hidden" name="lang" value="{first}">'
+        '<input name="q" type="search" placeholder="Search everything…" aria-label="Search everything" autocomplete="off" data-home="1"></form>'
+        '<p class="hint"><kbd>/</kbd> focuses search anywhere</p></section>'
+        '<section id="mine" class="mine" hidden><div id="bm-box"></div><div id="rc-box"></div></section>'
+        + "".join(groups)
     )
-    return page(first, "Home", body)
+    return page(first, "Home", body, section="home")
 
 
 def _nodata():
@@ -266,7 +362,7 @@ rendered by this reader; formatting and some templates are simplified.</p>
 <li>Only main-namespace articles are indexed (no Talk, User, Wikipedia:, Template: or Category pages).</li>
 <li>Templates are rendered by a simplified engine: infoboxes become key/value tables, citations become footnotes, most other templates (navboxes, maintenance banners, sister-project boxes) are omitted. Lua-based content and complex parser functions are not evaluated.</li>
 <li>Content is a snapshot: the dump date is shown above.</li></ul></article>"""
-    return page(next(iter(WIKIS)), "About", body)
+    return page(next(iter(WIKIS)), "About", body, section="about")
 
 
 @app.get("/wiki/{title:path}")
@@ -279,6 +375,99 @@ def wiki_default(title: str):
 def api_suggest(lang: str, q: str):
     w = wiki_or_404(lang)
     return JSONResponse(w.suggest(q, 10), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/suggest-all")
+def api_suggest_all(q: str, lang: str = ""):
+    """Unified autocomplete: Wikipedia titles (selected language), then Q&A and How-to matches."""
+    q = q.strip()
+    lang = lang if lang in WIKIS else (next(iter(WIKIS)) if WIKIS else "")
+    out = []
+    if lang and q:
+        for t in WIKIS[lang].suggest(q, 6):
+            title = t["to"] or t["title"]
+            out.append({"s": "wiki", "t": t["title"], "h": t["to"] or "", "u": f"/{lang}/wiki/{url_title(title)}"})
+    if len(q) >= 3:
+        qs = []
+        for site in QA.SITES.values():
+            try:
+                for r in site.search(q, 1):
+                    qs.append((r["score"], site, r))
+            except Exception:
+                pass
+        for _sc, site, r in sorted(qs, key=lambda x: -x[0])[:3]:
+            out.append({"s": "qa", "t": H.unescape(r["title"]), "h": site.name, "u": f"/qa/{site.key}/q/{r['id']}/{QA.slug(r['title'])}"})
+        for r in HOWTO.howto_hits(q, 2):
+            out.append({"s": "howto", "t": r["title"], "h": "", "u": f"/howto/a/{r['id']}/{HOWTO.slug(r['title'])}"})
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+def _summary_text(lead: str, n=300):
+    lead = re.sub(r"\s+", " ", lead or "").strip()
+    if len(lead) <= n:
+        return lead
+    cut = lead[:n]
+    sp = cut.rfind(" ")
+    return (cut[:sp] if sp > n * 0.6 else cut).rstrip(" ,;:") + "…"
+
+
+@app.get("/{lang}/summary/{title:path}")
+def summary(lang: str, title: str):
+    """Small JSON for hover previews: resolved title + first ~300 characters of the lead."""
+    w = wiki_or_404(lang)
+    title = urllib.parse.unquote(title) if "%" in title else title
+    r = w.lookup(title)
+    if not r:
+        return JSONResponse({"error": "not found"}, 404, headers={"Cache-Control": "public, max-age=3600"})
+    hit = r[0]
+    extract = w.snippet(hit.id)
+    if not extract:  # no FTS database: fall back to the first paragraph of the rendered page
+        res = render_article(lang, w, hit)
+        m = re.search(r"<p>(.*?)</p>", re.sub(r'(?s)<table.*?</table>', "", res.html))
+        extract = plain(m.group(1)) if m else ""
+    return JSONResponse({"title": hit.title, "extract": _summary_text(extract), "url": f"/{lang}/wiki/{url_title(hit.title)}"},
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/search", response_class=HTMLResponse)
+def search_all(q: str = "", lang: str = ""):
+    """One results page for Wikipedia (chosen language), Q&A and How-to."""
+    if not WIKIS:
+        return HTMLResponse(_nodata())
+    lang = lang if lang in WIKIS else next(iter(WIKIS))
+    q = q.strip()
+    if not q:
+        return RedirectResponse("/", 302)
+    w = WIKIS[lang]
+    u = UI.get(lang, UI["en"])
+    qq = urllib.parse.quote(q)
+    blocks, pills = [], []
+    wres = w.search(q, 8)
+    if wres:
+        blocks.append(('wiki', f'Wikipedia ({lang.upper()})', len(wres),
+                       f'<ul class="results">{"".join(wiki_li(lang, r) for r in wres)}</ul>'
+                       f'<p class="more"><a href="/{lang}/search?q={qq}&amp;list=1">All Wikipedia results →</a></p>'))
+    qhits = QA.qa_hits(q, 2) if QA.SITES else []
+    if qhits:
+        blocks.append(('qa', 'Q&amp;A', len(qhits),
+                       f'<ul class="results qres">{"".join(QA.result_li(site, r, True) for site, r in qhits)}</ul>'
+                       f'<p class="more"><a href="/qa/search?q={qq}">All Q&amp;A results →</a></p>'))
+    hhits = HOWTO.howto_hits(q, 6) if HOWTO.STORE else []
+    if hhits:
+        blocks.append(('howto', 'How-to', len(hhits),
+                       f'<ul class="results qres howres">{"".join(HOWTO.result_li(r) for r in hhits)}</ul>'
+                       f'<p class="more"><a href="/howto/search?q={qq}">All How-to results →</a></p>'))
+    pills = "".join(f'<a class="pill" href="#r-{k}">{t} <b>{n}</b></a>' for k, t, n, _ in blocks)
+    others = " · ".join(f'<a href="/search?q={qq}&amp;lang={k}">{LANG_NAMES.get(k, (k, k))[0]}</a>' for k in WIKIS if k != lang)
+    if blocks:
+        inner = "".join(f'<section class="rsec" id="r-{k}"><h2 class="sitehd">{t}</h2>{h}</section>' for k, t, _n, h in blocks)
+    else:
+        dym = did_you_mean(w, q, 6)
+        li = "".join(f'<li><a href="/{lang}/wiki/{url_title(t)}">{H.escape(t)}</a></li>' for t in dym)
+        inner = f'<p>{u["none"]}</p>' + (f'<p>Did you mean:</p><ul>{li}</ul>' if li else "")
+    body = (f'<article class="prose usearch"><h1>Results for “{H.escape(q)}”</h1>'
+            f'<div class="pills">{pills}</div>' + (f'<p class="alt">Wikipedia language: {others}</p>' if others else "") + inner + "</article>")
+    return page(lang, q, body, q=q, section="search")
 
 
 @app.get("/{lang}/", response_class=HTMLResponse)
@@ -294,7 +483,7 @@ def lang_home(lang: str):
     body = (
         f'<section class="hero"><h1>{H.escape(LANG_NAMES.get(lang,(lang,lang))[1])}</h1>'
         f'<p>{int(m.get("articles",0)):,} {"articles" if lang!="pt" else "artigos"} · dump {fmt_date(m.get("dump_date"))}</p>'
-        f'<form class="bigsearch" action="/{lang}/search" method="get"><input name="q" type="search" placeholder="{u["search"]}…" autofocus></form>'
+        f'<form class="bigsearch" action="/{lang}/search" method="get"><input name="q" type="search" placeholder="{u["search"]}…"></form>'
         f'<a class="btn" href="/{lang}/random">{u["random"]}</a></section>'
         f'<section class="prose"><ul class="feat">{"".join(feat)}</ul></section>'
     )
@@ -311,14 +500,14 @@ def random_article(lang: str):
 
 
 @app.get("/{lang}/search", response_class=HTMLResponse)
-def search(lang: str, q: str = "", go: int = 0):
+def search(lang: str, q: str = "", list_all: int = Query(0, alias="list")):
     w = wiki_or_404(lang)
     u = UI.get(lang, UI["en"])
     q = q.strip()
     if not q:
         return page(lang, u["search"], "<p></p>")
     res = w.lookup(q)
-    if res and (go or True) and res[0].title.casefold() == q.casefold().replace("_", " "):
+    if res and not list_all and res[0].title.casefold() == q.casefold().replace("_", " "):
         return RedirectResponse(f"/{lang}/wiki/{url_title(res[0].title)}", 302)
     results = w.search(q, 30)
     items = "".join(
@@ -335,7 +524,7 @@ def search(lang: str, q: str = "", go: int = 0):
             qa_box = (f'<aside class="qabox"><b>Also in Q&amp;A</b><ul>{li}</ul>'
                       f'<a href="/qa/search?q={urllib.parse.quote(q)}">All Q&amp;A results →</a></aside>')
     hw_box = HOWTO.box_html(q, HOWTO.howto_hits(q, 4), "qabox hwbox") if (HOWTO.STORE and lang == "en") else ""
-    body = (f'<article class="prose"><h1>{u["results"]} “{H.escape(q)}”</h1>{qa_box}{hw_box}'
+    body = (f'<article class="prose"><h1>{u["results"]} “{H.escape(q)}”</h1><p class="alt"><a href="/search?q={urllib.parse.quote(q)}&amp;lang={lang}">Search everything</a></p>{qa_box}{hw_box}'
             + (f'<ul class="results">{items}</ul>' if items else f'<p>{u["none"]}</p>') + "</article>")
     return page(lang, f'{q}', body, q=q)
 
@@ -347,11 +536,14 @@ def article(lang: str, title: str, request: Request):
     title = urllib.parse.unquote(title) if "%" in title else title
     r = w.lookup(title)
     if not r:
-        sugg = w.search(title.replace("_", " "), 8)
-        li = "".join(f'<li><a href="/{lang}/wiki/{url_title(s["title"])}">{H.escape(s["title"])}</a></li>' for s in sugg)
-        body = (f'<article class="prose"><h1>{H.escape(title.replace("_"," "))}</h1><p>{u["notfound"]}</p>'
-                + (f"<ul>{li}</ul>" if li else "") + "</article>")
-        return HTMLResponse(page(lang, title, body, q=title.replace("_", " ")), 404)
+        shown = title.replace("_", " ")
+        dym = did_you_mean(w, shown, 8)
+        li = "".join(f'<li><a href="/{lang}/wiki/{url_title(t)}">{H.escape(t)}</a></li>' for t in dym)
+        top = (f'<p class="dym">Did you mean <a href="/{lang}/wiki/{url_title(dym[0])}"><b>{H.escape(dym[0])}</b></a>?</p>' if dym else "")
+        body = (f'<article class="prose"><h1>{H.escape(shown)}</h1><p>{u["notfound"]}</p>{top}'
+                + (f'<h2 class="sitehd">Similar titles</h2><ul>{li}</ul>' if li else "")
+                + f'<p><a href="/search?q={urllib.parse.quote(shown)}&amp;lang={lang}">Search everything for “{H.escape(shown)}”</a></p></article>')
+        return HTMLResponse(page(lang, shown, body, q=shown), 404)
     hit, redirected_from, frag = r
     canonical = f"/{lang}/wiki/{url_title(hit.title)}"
     if request.url.path != canonical and urllib.parse.unquote(request.url.path) != urllib.parse.unquote(canonical):
@@ -383,6 +575,8 @@ def article(lang: str, title: str, request: Request):
     src = (f'<div class="src">{u["source"]}: <a href="{orig}" rel="noopener">{lang}.wikipedia.org</a> · '
            f'<a href="{hist}" rel="noopener">history / authors</a> · '
            f'revision {H.escape(res.ts[:10])} · dump {fmt_date(d)} · <a href="https://creativecommons.org/licenses/by-sa/4.0/" rel="noopener">CC BY-SA 4.0</a></div>')
-    body = f'<article class="article{" dab" if res.is_dab else ""}">{head}{toc_html(res, u)}<div class="content">{res.html}</div>{cats}{src}</article>'
+    toc = toc_html(res, u)
+    body = (f'<article class="article{" dab" if res.is_dab else ""}{" hastoc" if toc else ""}"><div class="ahead">{head}</div>{toc}'
+            f'<div class="abody"><div class="content">{res.html}</div>{cats}{src}</div></article>')
     desc = res.short_desc or plain(res.html[:600])[:200]
-    return page(lang, res.title, body, description=desc)
+    return page(lang, res.title, body, description=desc, kind="article")

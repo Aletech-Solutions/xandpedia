@@ -24,6 +24,30 @@ title and lead paragraph.
 * Dark mode (follows the system, toggle in the header), works on phones, random article, LRU cache of rendered pages.
 * Dump date, CC BY-SA 4.0 notice and a link back to the original article are on every page and on `/about`.
 
+## Using XandPedia
+
+One search box covers everything: Wikipedia (current language), Q&A and How-to. Everything works without JavaScript; the
+extras below are progressive enhancements (plain JS, no external files).
+
+| Key / control | What it does |
+|---------------|--------------|
+| `/` | Focus the search box from anywhere |
+| `↑` `↓` `Enter` `Esc` | Move through, open, or close the autocomplete (Wikipedia titles, Q&A, How-to; the last row runs the full search) |
+| `A−` `A+` | Text size (remembered) |
+| `↔` | Narrow / wide reading width (remembered) |
+| `◐` | Light / dark theme (remembered) |
+| `☆` next to a title | Bookmark a page; bookmarks and recently viewed pages are listed on the home page (stored in this browser only) |
+
+* **Search**: `/search?q=...&lang=en` groups results by section with snippets. A missing article shows "Did you mean..." (typo-tolerant title
+  suggestions) instead of a bare 404. `/api/suggest-all` feeds the autocomplete and `/<lang>/summary/<title>` returns a small JSON
+  summary used for link previews.
+* **Reading**: sticky table of contents with the current section highlighted (desktop), collapsible sections and collapsed infoboxes on
+  phones, reading-progress bar, back-to-top button, hover preview of internal Wikipedia links (desktop), print stylesheet.
+* **Q&A**: copy button on code blocks, long answers fold behind "Show more".
+* **How-to**: "Checklist mode" ticks steps off (per guide, remembered); sentences the dataset ran together ("left.Avoid") are re-spaced
+  when rendered; one-word searches favour natural titles ("How to Train a Dog") over odd ones.
+* Static files are served with long cache headers (`?v=` fingerprint) and pages are gzip-compressed.
+
 ## Requirements
 
 | OS | What you need |
